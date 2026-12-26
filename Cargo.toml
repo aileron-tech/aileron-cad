@@ -1,0 +1,34 @@
+[workspace]
+members = ["probe"]
+
+[package]
+name = "aileron-cad"
+version = "0.2.0"
+edition = "2021"
+description = "Aileron CAD: multi-format CAD, STEP, PCB/Gerber/Excellon, and 3D-print ingestion into PNG previews, vector SVG, native text layers, and structured metadata"
+license = "AGPL-3.0-only"
+
+[[bin]]
+name = "aileron-cad"
+path = "src/main.rs"
+
+[[bin]]
+name = "dwg2png"
+path = "src/bin/dwg2png.rs"
+
+[dependencies]
+# Pinned exactly: early-stage parser, treat as a fixed foundation (see README risk notes).
+acadrust = { version = "=0.4.0", features = ["serde"] }
+tiny-skia = "0.11"
+resvg = { version = "=0.45.1", default-features = false, features = ["text", "raster-images"] }
+ab_glyph = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+quick-xml = "0.37"
+
+[profile.release]
+opt-level = 3
+
+[dev-dependencies]
+tempfile = "3"

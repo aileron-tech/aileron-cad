@@ -1,0 +1,8 @@
+/target
+/probe/target
+/out
+/out_*
+/.git
+/.github
+/skill
+*.md

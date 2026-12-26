@@ -1,249 +1,229 @@
-# dwg2png
+# Aileron CAD (`aileron-cad`)
 
-**Drawing ingestion for AI applications.** dwg2png turns DWG, DXF and SVG drawings into files for RAG, full-text search and vision models.
+Multi-format engineering file ingestion for AI pipelines (RAG, full-text search, and vision models). `aileron-cad` converts 2D CAD drawings, 3D STEP assemblies, PCB/electronics designs, and 3D-printing files into PNG previews, optional vector SVG pages, readable tile crops, position-referenced text layers, and structured JSON metadata.
 
-| Output | What it holds | Use it for |
-|--------|---------------|------------|
-| `labels/*.json` | every label as exact text + pixel box, page, layer and color, read from the drawing (no OCR) | text embeddings, full-text search, grounded citations |
-| `json/*.json` | per-file index: layers, blocks, title-block attributes, text, layouts | structured filters and metadata search |
-| `tiles/*.png` + `tiles.json` | ~1500 px readable crops, each with the labels inside it | VLM input, image embeddings |
-| `img/*.png` | one PNG per CAD layout or SVG canvas | previews, page-level context |
-| `img/*.svg` | one vector page per PNG when `--svg` is enabled | zoomable drawings, DWG/DXF-to-SVG conversion |
+A `dwg2png` compatibility binary is built alongside `aileron-cad` and shares the same CLI and library.
 
-**Input formats:** DWG (R13-R2018), DXF (text and binary), and UTF-8 SVG. The reader is
-chosen from the content of the file. SVG native text is indexed when present. Labels outlined as paths stay visible in the output.
+| Output | Contents | Use |
+|--------|----------|-----|
+| `labels/fNN-pMM.json` | Native strings with pixel bounding box (`x,y,w,h`), rotation, layer, and color (no OCR) | Text embeddings, full-text search, grounded citations |
+| `json/fNN.json` | Per-file `IndexDoc`: format, layers, blocks, attributes, plus `geometry_3d`, `pcb`, or `print_3d` metadata | Structured filters, BOM/assembly queries, geometry checks |
+| `tiles/fNN-pMM/*.png` + `tiles.json` | ~1500 px crops with tile-local labels (when `--tiles` is set) | VLM input, multimodal retrieval |
+| `img/fNN-pMM.png` | One PNG per layout or generated engineering view | Previews, page-level context |
+| `img/fNN-pMM.svg` | One vector SVG per PNG (when `--svg` is set) | Zoomable inspection, vector export |
+| `report.html` | Self-contained HTML report with toggleable SVG text overlay, tile grids, and optional PDF comparison | Visual QA and batch review |
 
-One command takes a drawing, or a whole directory tree of them, to a folder of
-indexable files:
+## Supported formats
 
-```sh
-dwg2png drawings/ --out out --size 6000 --tiles
-```
+Format detection inspects the leading file bytes first and falls back to the filename extension. Directory traversal scans recursively for all 23 extensions across 12 formats:
 
-It ships as a single pure-Rust binary or an 81 MB container, and runs offline
-on the CPU. Native DWG is parsed with
-[`acadrust`](https://github.com/hakanaktt/acadrust) (MPL-2.0, no C deps) and
-rendered with [`tiny-skia`](https://github.com/RazrFalcon/tiny-skia).
+| Family | Format (`IndexDoc.format`) | Extensions | Rendered pages | Structured metadata |
+|--------|----------------------------|------------|----------------|---------------------|
+| 2D CAD | `dwg` (AutoCAD R13-R2018) | `.dwg` | `Model` (`p00`) + paper-space layouts with viewport projection | Layers, blocks, layouts, title-block attributes, entity histogram |
+| 2D CAD | `dxf` (ASCII and binary) | `.dxf` | `Model` (`p00`) + paper-space layouts | Layers, blocks, layouts, attributes, entity histogram |
+| 2D Vector | `svg` (UTF-8 SVG) | `.svg` | `Model` (`p00`, offline `resvg`) | Native SVG text labels, entity counts |
+| 3D Mechanical | `step` (ISO-10303-21 AP203/AP214/AP242) | `.step`, `.stp` | `Engineering 4-View` (`p00`), `Isometric Assembly` (`p01`) | `geometry_3d`: schema, mm bbox, volume, surface area, faces/tris, product/NAUO assembly tree |
+| PCB | `kicad_pcb` (KiCad 6-10) | `.kicad_pcb` | `Top Copper & Assembly` (`p00`), `Bottom Copper & Silkscreen` (`p01`) | `pcb`: board size, thickness, copper layers, nets (numeric and KiCad 10 inline named), footprints, BOM, tracks, vias, pads |
+| PCB | `kicad_sch` (KiCad 6-10) | `.kicad_sch` | `Schematic` (`p00`) | `pcb`: sheet title, symbols, wires, nets, sub-sheets, BOM |
+| PCB | `gerber` (RS-274X) | `.gbr`, `.gtl`, `.gbl`, `.gts`, `.gbs`, `.gto`, `.gbo`, `.gm1`, `.gko` | `Gerber <layer>` (`p00`) | `pcb`: layer name, board extents, apertures, draws, flashes, regions |
+| PCB | `drill` (Excellon NC) | `.drl`, `.xln` | `Drill Map` (`p00`) with color-coded holes and `DRILL TABLE` | `pcb`: span, tool table (`diameter_mm`, `hit_count`), total hits |
+| 3D Print | `stl` (binary and ASCII) | `.stl` | `3D Print 4-View` (`p00`), `Isometric Preview` (`p01`) | `print_3d` + `geometry_3d`: bbox, volume, area, watertight/manifold check, >45 deg overhang % |
+| 3D Print | `3mf` (ZIP + XML) | `.3mf` | `3D Print 4-View` (`p00`), `Isometric Preview` (`p01`) | `print_3d` + `geometry_3d`: multi-part objects, assembly nodes, transforms, topology, overhang % |
+| 3D Print | `obj` (Wavefront OBJ) | `.obj` | `3D Print 4-View` (`p00`), `Isometric Preview` (`p01`) | `print_3d` + `geometry_3d`: n-gon triangulated mesh, topology, overhang % |
+| 3D Print | `gcode` (Cura, PrusaSlicer, Slic3r, BambuStudio, OrcaSlicer) | `.gcode`, `.gco` | `G-code Isometric Toolpath` (`p00`), `G-code Top & Side Views` (`p01`) | `print_3d`: slicer, layers (`;LAYER:` and Z-change), layer height, filament mm/g, print time, temps, extrusion/travel moves |
 
-No GPL (LibreDWG avoided), no FFI, no GPU, no external CAD engine.
+`aileron-cad` runs offline on CPU as a single pure-Rust binary or Debian slim container. There are no C/FFI dependencies, no GPU requirements, and no external CAD engine. Native DWG/DXF uses [`acadrust`](https://github.com/hakanaktt/acadrust) (`0.4.0`), rasterization uses [`tiny-skia`](https://github.com/RazrFalcon/tiny-skia), SVG rendering uses `resvg` (`0.45.1`), 3MF uses `zip` and `quick-xml`, and STEP, KiCad, Gerber, Excellon, STL, OBJ, and G-code parsers are implemented directly in Rust.
 
-## Use in AI pipelines (RAG, search, VLM)
+## Build and install
 
-dwg2png turns drawings into retrievable, citable artifacts. Run the
-container as an ingestion step, then index its output:
-
-```
-DWG ──[dwg2png container]──▶  labels/*.json   (exact text + pixel bbox + page + layer)
-                              json/*.json     (per-file index: layers, blocks, attributes)
-                              tiles/*.png      (~1500px readable crops for VLM input)
-                              img/*.png        (full-page previews)
-```
-
-Two retrieval channels, both grounded:
-
-- **Text RAG (no OCR).** Each entry in `labels/*.json` is an exact string with a
-  pixel `x,y,w,h`, `page`, `layer`, and `color`. Embed labels (individually or
-  grouped by proximity/layer) and store the geometry as metadata. Retrieval is
-  lossless and every answer can cite the precise label location. The per-file
-  `json/*.json` adds title-block attributes (e.g. cadastral numbers, areas) and
-  the block/layer inventory as structured fields.
-- **Multimodal RAG.** Embed `tiles/*.png` (image embeddings) for visual queries;
-  each tile's `tiles.json` carries the labels inside that crop, so a retrieved
-  tile arrives with its text already extracted — feed both to a VLM.
-
-Why it fits RAG: native text comes from the drawing without OCR,
-positionally grounded for citations, multimodal, deterministic, and fully
-offline. A practical chunking strategy: one chunk per label cluster (same layer,
-nearby bbox) with `{file, page, layer, bbox}` metadata; link clusters to their
-tile image for multimodal answers.
-
-## Download
-
-Prebuilt binaries for macOS (Intel + Apple Silicon), Linux, and Windows are
-attached to each [release](https://github.com/aileron-tech/dwg2png/releases).
-Download the archive for your platform, extract `dwg2png`, and run it.
+Build both binaries (`aileron-cad` and the `dwg2png` alias) from source with Rust stable:
 
 ```sh
-# macOS (Apple Silicon) example
-tar -xzf dwg2png-aarch64-apple-darwin.tar.gz
-./dwg2png --help
+cargo build --release
+# -> target/release/aileron-cad
+# -> target/release/dwg2png
 ```
 
-Or build from source: `cargo build --release` (Rust stable).
-
-Releases are produced automatically by `.github/workflows/release.yml` when a
-`v*` tag is pushed.
+Run `./target/release/aileron-cad --help` to verify.
 
 ## Usage
 
 ```sh
-# Render + index a file or a whole directory tree of .dwg, .dxf and .svg files
-dwg2png <file-or-dir> [more...] --out out [--size PX] [--tiles] [--svg] [--font TTF] [--no-compare]
+# Render and index a file or directory tree
+aileron-cad <file-or-dir>... [--out DIR] [--font TTF] [--size PX] [--tiles] [--tile-size N] [--svg] [--no-compare]
 
-# Recommended for VLM ingestion: high-res + readable tiles + text layer
-dwg2png drawings/ --out out --size 6000 --tiles
+# High-resolution ingestion with readable tiles and vector SVG
+aileron-cad input/ --out out --size 6000 --tiles --svg --no-compare
+
+# Compatibility alias (identical behavior)
+dwg2png drawings/ --out out --size 6000 --tiles --no-compare
+
+# Companion servers (must be the first argument)
+aileron-cad --mcp [args...]
+aileron-cad --apify [args...]
 ```
 
-Flags: `--size` = long-edge pixels (default 3000, up to 12000). `--tiles` =
-also emit ~1500 px readable crops (`--tile-size N` to change). `--font` defaults
-to `/System/Library/Fonts/Supplemental/Arial.ttf` (Cyrillic); override via
-`DWG2PNG_FONT`. When a sibling PDF matches a DWG name and `pdftoppm` is on
-`PATH`, the report shows a side-by-side against the plotted PDF.
+### CLI flags
 
-Outputs under `--out`:
+| Flag | Default | Effect |
+|------|---------|--------|
+| `--out DIR` | `out` | Output root (`img/`, `json/`, `labels/`, `tiles/`, `report.html`). |
+| `--font TTF` | `AILERON_CAD_FONT`, then `DWG2PNG_FONT`, then `/System/Library/Fonts/Supplemental/Arial.ttf` | TrueType font used for CAD text and engineering view annotations. |
+| `--size PX` | `3000` | Long-edge pixels per page PNG, clamped to `512..12000`. |
+| `--tiles` | off | Emit `1500` px tile crops under `tiles/fNN-pMM/` with `tiles.json`. |
+| `--tile-size N` | `1500` | Tile edge in pixels, clamped to `256..4000`; implies tiling. |
+| `--svg` | off | Write one vector SVG (`img/fNN-pMM.svg`) beside each PNG. For DWG/DXF/SVG, PNG and tiles render from the exported SVG geometry. |
+| `--no-compare` | off | Skip ground-truth sibling PDF rasterization via `pdftoppm`. |
+| `--help`, `-h` | - | Print CLI usage and exit 0. |
+| `--mcp` | - | Hand off process execution to companion `dwg-mcp` (first arg only). |
+| `--apify` | - | Hand off process execution to companion `dwg-apify` (first arg only). |
 
-- `img/fNN-pMM.png` &mdash; one PNG per page (`p00` = Model space, then each paper sheet)
-- `labels/fNN-pMM.json` &mdash; **position-referenced text layer**: every label with exact text, pixel `x,y,w,h`, screen rotation, color, and layer
-- `tiles/fNN-pMM/rRcC.png` + `tiles.json` &mdash; readable crops with per-tile labels (when `--tiles`)
-- `json/fNN.json` &mdash; the searchable `IndexDoc` per file
-- `report.html` &mdash; self-contained report: thumbnails, a **toggleable SVG text overlay**, ground-truth comparisons, and the tile crops
+Metadata-only indexing without rasterization is exposed in the Rust library API as `aileron_cad::index_to_json(path: &Path) -> Result<IndexDoc, String>`.
 
-#To convert CAD to SVG and verify the matching PNG:
+### Outputs under `--out`
+
+- `img/fNN-pMM.png`: one PNG per page (`fNN` = zero-padded file index, `pMM` = zero-padded page index).
+- `img/fNN-pMM.svg`: one vector SVG per page when `--svg` is enabled.
+- `labels/fNN-pMM.json`: position-referenced text layer (`text`, pixel `x,y,w,h`, clockwise screen `rot`, `color`, `layer`).
+- `tiles/fNN-pMM/rRcC.png` + `tiles.json`: tile crops with tile-local labels when `--tiles` or `--tile-size` is enabled.
+- `json/fNN.json`: per-file `IndexDoc` JSON.
+- `report.html`: self-contained HTML report with thumbnails, toggleable inline-SVG text overlay, tile grids, and optional sibling PDF comparisons.
+
+### Reproducing PNG pixels from exported SVG
+
+For DWG and DXF files exported with `--svg`, re-rendering the SVG at the same `--size` produces matching pixels:
 
 ```sh
-dwg2png drawing.dxf --out out --size 2048 --svg --no-compare
-dwg2png out/img/f00-p00.svg --out replay --size 2048 --no-compare
+aileron-cad drawing.dxf --out out --size 2048 --svg --no-compare
+aileron-cad out/img/f00-p00.svg --out replay --size 2048 --no-compare
 cmp out/img/f00-p00.png replay/img/f00-p00.png
 ```
 
-Use the same long-edge size as the exported page. When SVG export is enabled,
-the PNG and tiles come from the exported geometry. SVG input is rendered offline.
-References to external resources are ignored.
+SVG input is rendered offline; references to external resources are ignored.
 
-## Reading all labels (VLM / search)
+## Use in AI pipelines (RAG, search, VLM)
 
-Tiny CAD labels are sub-pixel against a large drawing extent, and VLMs downscale
-images on input &mdash; so no single raster makes every label legible. Two
-complementary channels solve this:
+```
+CAD / STEP / PCB / 3D Print
+  -> [aileron-cad]
+       -> labels/*.json   (exact text + pixel bbox + page + layer)
+       -> json/*.json     (IndexDoc: layers, attributes, geometry_3d, pcb, print_3d)
+       -> tiles/*.png     (~1500 px crops + tiles.json for VLM input)
+       -> img/*.png       (full-page previews; sibling .svg with --svg)
+```
 
-1. **Text layer** (`labels/*.json`) &mdash; the strings come straight from the drawing,
-   so they are 100% accurate (no OCR), each anchored to a pixel position. This is
-   the reliable channel for "read every label."
-2. **Tiles** (`--tiles`) &mdash; ~1500 px crops where text is large enough to read
-   visually; feed tiles (plus the matching per-tile labels) to a VLM.
+Two grounded retrieval channels:
 
-The report's "Toggle text layer" button overlays the text as crisp vector SVG
-that stays sharp at any zoom.
+1. **Text and structured metadata (no OCR).** `labels/*.json` stores every native string with pixel `x,y,w,h`, `page`, `layer`, and `color`. Cluster labels by layer and spatial proximity (`skill/scripts/labels_to_chunks.py`) and attach `{file, page, layer, bbox}` metadata for citations. Pair with `json/*.json` fields (CAD title-block attributes, STEP product/NAUO hierarchy and dimensions, PCB BOM and netlist, drill tool tables, 3D-print volume, watertightness, overhang %, and slicer parameters).
+2. **Visual tiles for VLMs.** Fine CAD labels and PCB silkscreen text become sub-pixel in full-sheet previews and are further downscaled by VLMs. `--tiles` produces ~1500 px crops where text is legible; each tile entry in `tiles.json` lists the exact labels inside that crop.
 
 ## Run in Docker
 
-A minimal container (Debian slim + the stripped binary + DejaVu Sans for
-Latin/Cyrillic) is provided. No GPU, no C libraries, no external CAD engine.
+The `Dockerfile` builds a Debian bookworm-slim image containing the stripped `aileron-cad` binary, a `dwg2png` symlink at `/usr/local/bin/dwg2png`, and `DejaVuSans.ttf` configured via both `AILERON_CAD_FONT` and `DWG2PNG_FONT`.
 
 ```sh
-docker build -t dwg2png:latest .
+docker build -t aileron-cad:latest .
 
-# one-shot conversion of a mounted folder
+# Convert a mounted directory
 docker run --rm -v "$PWD/input:/work/input:ro" -v "$PWD/output:/work/output" \
-  dwg2png:latest /work/input --out /work/output --size 6000 --tiles --no-compare
+  aileron-cad:latest /work/input --out /work/output --size 6000 --tiles --no-compare
+
+# Compatibility entrypoint override
+docker run --rm --entrypoint dwg2png aileron-cad:latest --help
 ```
 
-Or via Compose (mounts `./input` and `./output`):
+Or with Docker Compose (mounts `./input` and `./output`):
 
 ```sh
-mkdir -p input output && cp *.dwg input/
-docker compose run --rm dwg2png
+mkdir -p input output && cp *.dwg *.step *.kicad_pcb *.stl input/
+docker compose run --rm aileron-cad
 ```
 
-The font is set via `DWG2PNG_FONT` in the image; override with `--font` or a bind
-mount to use a different typeface.
+Override the font with `--font`, `-e AILERON_CAD_FONT=...`, or a bind-mounted TTF file.
 
 ## Companion servers
 
-The MCP server and the Apify Actor are separate programs, installed on their
-own. Each depends on this crate as a library. `dwg2png` hands over to them:
+The MCP server and Apify Actor are separate binaries depending on this crate as a library:
 
 | Command | Runs | Repository |
 |---------|------|------------|
-| `dwg2png --mcp` | `dwg-mcp`, an MCP server over stdio | [aileron-tech/dwg-mcp](https://github.com/aileron-tech/dwg-mcp) |
-| `dwg2png --apify` | `dwg-apify`, an Apify Actor | [aileron-tech/dwg-apify](https://github.com/aileron-tech/dwg-apify) |
+| `aileron-cad --mcp` | `dwg-mcp`, MCP server over stdio | [aileron-tech/dwg-mcp](https://github.com/aileron-tech/dwg-mcp) |
+| `aileron-cad --apify` | `dwg-apify`, Apify Actor | [aileron-tech/dwg-apify](https://github.com/aileron-tech/dwg-apify) |
 
-The companion is looked up next to the `dwg2png` executable, then on `PATH`.
-When it is not installed, `dwg2png` prints the install command and exits 127.
+Lookup checks next to the executable first, then `PATH`. If missing, `aileron-cad` prints the install URL and exits `127`.
 
 ## Agent skill
 
-The repo ships an agent skill under [`skill/`](skill/) that teaches a coding
-agent to run dwg2png and consume its output:
+The repository includes an agent skill under [`skill/`](skill/) (`skill/SKILL.md`, CLI and output schema references, RAG patterns, and `scripts/labels_to_chunks.py`).
 
-```sh
-npx skills add https://github.com/aileron-tech/dwg2png --skill dwg2png
-```
-
-## Requirements & performance
-
-Measured in-container on real DWG 2018 files (full numbers in
-[`MEASUREMENTS.md`](MEASUREMENTS.md)):
-
-| | |
-|---|---|
-| Image size | **81 MB** (2.3 MB binary + slim base + font) |
-| Typical file (≤1 MB, 3 pages) | **~1–2 s**, **200–450 MB** RAM |
-| Worst case (46 MB drawing) | ~27 s, **~2.8 GB** RAM (parse-bound) |
-| Recommended memory limit | **1 GB** normal DWGs · **4 GB** if large site plans possible |
-| CPU | 1 core per file; scale out with replicas (one DWG per run) |
-
-Memory tracks **DWG size**, not render resolution — the parser holds the model
-in memory. Gate very large uploads or route them to a high-memory queue.
-
-## Architecture (boundaries)
+## Architecture
 
 ```
-parse (acadrust adapter) ─→ tessellate/pages (pure geometry) ─→ render (tiny-skia) ─→ PNG
-                                       └────────────────────────→ metadata ─→ IndexDoc (JSON)
-report renders results to HTML.
+format_of (content-first detection)
+  -> DWG/DXF: parse (acadrust) -> tessellate/pages -> render (tiny-skia) + metadata
+  -> SVG:     resvg/usvg -> render + metadata
+  -> STEP:    step.rs (ISO-10303-21 B-Rep + assembly) -> geom3d -> write_raster_page + Geometry3dMeta
+  -> PCB:     pcb.rs (KiCad PCB/Sch, Gerber, Excellon) -> tiny-skia/SVG -> write_raster_page + PcbMeta
+  -> 3DPrint: print3d.rs (STL, 3MF, OBJ, G-code) -> geom3d -> write_raster_page + Print3dMeta
+report.rs writes report.html.
 ```
 
 | Module | Responsibility |
 |--------|----------------|
-| `lib.rs` | composition root: parse (only acadrust I/O), orchestrate, crash isolation |
-| `model.rs` | pure domain types: `P`, `Aff`, `Rgb`, `Prim`, `Bounds`, `Page`, `Overlay` |
-| `color.rs` | ACI / ByLayer / ByBlock &rarr; RGB (color 7 &rarr; black on white paper) |
-| `tessellate.rs` | entity &rarr; primitives + text `Label`s; arc/bulge sampling; INSERT recursion; Text/MText/Attribute/Dimension/MultiLeader |
-| `text.rs` | TrueType glyph outlines (ab_glyph) &rarr; filled contours; MTEXT code stripping |
-| `pages.rs` | Layout enumeration; model framing; **paper-space viewport projection** (geometry + labels) |
-| `render.rs` | world&rarr;screen transform, color-batched stroke/fill, viewport clip masks, **pixel-space text layer**, **tiling** |
-| `metadata.rs` | `IndexDoc`: histogram, layers, blocks, attributes, text, layouts |
-| `report.rs` | HTML report |
+| `lib.rs` | Format enum (`CadFormat`), content-first `detect_format`, crash-isolated dispatch (`catch_unwind`), `write_raster_page`, `index_to_json` |
+| `cli.rs` | Argument parsing, directory recursion, companion dispatch, batch orchestration |
+| `plugin.rs` | Companion binary resolution and process handoff (`--mcp`, `--apify`) |
+| `model.rs` | Pure 2D domain types (`P`, `Aff`, `Rgb`, `Prim`, `Bounds`, `Page`, `Overlay`) |
+| `color.rs` | AutoCAD ACI / ByLayer / ByBlock to RGB mapping |
+| `tessellate.rs` | DWG/DXF entity tessellation, arc/bulge sampling, recursive INSERT expansion |
+| `text.rs` | `ab_glyph` TrueType glyph outlines, MTEXT code stripping, `%%` control code decoding |
+| `pages.rs` | Layout enumeration, Model framing, paper-space viewport projection |
+| `render.rs` | 2D world-to-screen rasterizer, color-batched stroke/fill, viewport clip masks, tiling |
+| `svg.rs` | Offline SVG parsing/rendering (`resvg`) and vector SVG serialization |
+| `geom3d.rs` | Shared 3D mesh types (`Vec3`, `BBox3`, `TriMesh`), topology/overhang checks, orthographic/isometric projection, Z-buffered rasterizer, 4-view/single-view sheet layout, 3D SVG export |
+| `step.rs` | Pure-Rust ISO-10303-21 STEP lexer/parser, B-Rep curve/surface tessellation (planes, cylinders, cones, spheres, tori, rational NURBS), assembly tree and `AXIS2_PLACEMENT_3D` transforms |
+| `pcb.rs` | Pure-Rust KiCad 6-10 PCB/Schematic S-expression parser, Gerber RS-274X parser, Excellon drill parser, layered raster/SVG renderers |
+| `print3d.rs` | Pure-Rust binary/ASCII STL, 3MF (ZIP/XML), Wavefront OBJ, and slicer G-code parsers, topology/overhang analysis, toolpath and mesh renderers |
+| `metadata.rs` | `IndexDoc` and domain structs (`Geometry3dMeta`, `PcbMeta`, `Print3dMeta`) |
+| `report.rs` | Self-contained HTML report generator |
 
-acadrust is imported only in `lib.rs`, `pages.rs`, `tessellate.rs`, `metadata.rs`
-&mdash; the rest depends on the pure `model` types, so the parser can be swapped
-without touching geometry or rendering.
+`acadrust` is imported only in `lib.rs`, `pages.rs`, `tessellate.rs`, and `metadata.rs`.
 
-## What it renders
+## Verification on real engineering files
 
-Line, LwPolyline, Polyline/2D/3D (with bulge arcs), Circle, Arc, Ellipse, Spline
-(fit/control points), Solid, Point, Text, MText, Attribute values, and INSERT
-blocks (recursive, with composed transform and ByBlock color inheritance).
-Paper-space **viewports project model geometry** into the sheet at the plotted
-position, scale, and twist, clipped to the viewport rectangle.
+### Open-source multi-format corpus (v0.2.0)
 
-## Verified on real data
+Verified against curated open-source fixtures across STEP, PCB, and 3D-printing formats (all unit and integration tests pass with zero warnings):
 
-Run against 11 real DWG 2018 (AC1032) construction/survey files
-(heat-network as-builts), 4&ndash;46 MB:
+- **STEP (3 fixtures; 6 unit + 4 integration tests):**
+  - `as1-oc-214.stp` (AP214 assembly): `200.00 x 150.00 x 84.00 mm`, 9 products, 13 NAUOs, 5 solids, 53 faces (25 planar + 28 complex rational B-spline), 6,644 triangles, `837.09 cm3`.
+  - `featuretype.step` (AP214, inches normalized to mm): `127.00 x 63.50 x 34.93 mm`, 96 faces, 2,701 triangles, `190.60 cm3`, manifold.
+  - `flange-68095k348.step` (AP203, inches normalized to mm): `152.40 x 152.40 x 25.40 mm`, 28 faces (planar, cylindrical, toroidal, conical), 1,904 triangles, `260.16 cm3`, manifold.
+- **PCB & Electronics (10 fixtures; 7 unit + 5 integration tests):**
+  - `complex_hierarchy_k8.kicad_pcb` (KiCad 8): `100.69 x 80.03 mm`, 68 footprints, 24 BOM groups, 52 nets, 365 tracks, 165 pads.
+  - `pic_programmer.kicad_pcb` (KiCad 10): `160.02 x 99.06 mm`, 63 footprints, 38 BOM groups, 111 inline named nets, 370 tracks, 6 vias, 247 pads.
+  - `complex_hierarchy_k8.kicad_sch` (27 symbols, 44 wires, 2 sub-sheets) and `pic_programmer.kicad_sch` (105 symbols, 131 wires, 1 sub-sheet).
+  - 5 Gerber RS-274X layers (KiCad multi-line up to 15,710 draws + Protel unwrapped single-line `.gtl`/`.gko`) and `clockblock.drl` (Excellon `INCH,TZ`, 206 hits across 5 tools).
+- **3D Printing (9 fixtures; 5 unit + 10 integration tests):**
+  - 4 STL files (binary including `solid`-prefixed header `plate-holes-binary.stl` with 1,252 tris; ASCII including non-watertight `sphere-with-hole-ascii.stl` detecting `watertight=false`, `manifold=true`).
+  - 2 3MF files (`cube_gears.3mf`: 17 objects, 25,692 tris, `112.37 cm3`; `torus.3mf`: 2,200 tris, watertight).
+  - `fandisk.obj` (5,750 tris, 2,877 vertices, watertight).
+  - 2 G-code files (`puzzle_all_cura.gcode`: Cura 2.3.1, 119 `;LAYER:` layers, 19,604 extrusion moves, `3206.5 mm` filament; `benchy_slic3r_prusa.gcode`: Slic3r 1.33.3-prusa3d, 240 Z-change layers without `;LAYER:` markers, 45,504 extrusion moves, `4913.4 mm` filament).
 
-- **11/11 parsed, 23 pages rendered, 0 crashes.**
-- Parse 33&ndash;85 ms for typical files; the 46 MB file in ~20 s.
-- The corrupt/recovered file (bad header) **degraded to a placeholder via
-  failsafe instead of crashing** &mdash; safe for unattended batch ingestion.
-- Cyrillic text, layer colors, title-block attributes (e.g. cadastral numbers,
-  areas) all extracted and rendered correctly.
-- Side-by-side vs a plotted reference PDF shows matching network topology,
-  building footprints, and utility runs.
+### DWG/DXF corpus and resource profile
 
-## Known v1 limitations
+Measured in-container on 11 real DWG 2018 (AC1032) files (0.4-46 MB; full numbers in [`MEASUREMENTS.md`](MEASUREMENTS.md)):
 
-- **Not rendered (counted in metadata):** Hatch fills, Dimension geometry,
-  Leader/MultiLeader, MLine, raster images, 3D solids. The drawing remains
-  recognizable from lines/polylines/text/blocks.
-- **Splines** use fit points when present, else the control polygon
-  (no De&nbsp;Boor) &mdash; chosen for crash-safety on malformed knots.
-- **Text** ignores horizontal/vertical alignment offsets; SHX fonts are
-  substituted with the configured TrueType font.
-- **Lineweights** render as hairlines (constant ~1 px).
-- **Per-viewport UCS / layer freeze** not applied; a viewport aimed at an empty
-  model region renders empty (correct, but sparse).
+- 11/11 parsed, 23 pages rendered, 0 crashes (corrupt header degraded via failsafe).
+- Typical DWG (<= 1 MB, 3 pages): ~1-2 s, 200-450 MB RAM.
+- Large DWG (46 MB, 1 page): ~27 s, ~2.8 GB RAM (parse-bound).
+- Recommended container memory limit: 1 GB for typical files, 4 GB when ~50 MB DWG files are possible.
+
+## Known limitations
+
+- **DWG/DXF:** Hatch fills, Dimension geometry (text is still indexed), Leader/MultiLeader geometry, MLine, raster images, and 3D solids are counted in metadata but not drawn. Splines use fit points or control polygons. Lineweights render as ~1 px hairlines. Per-viewport UCS and layer freeze are not applied. SHX fonts are substituted with the configured TrueType font.
+- **STEP:** Tessellates planar, cylindrical, conical, spherical, toroidal, and B-spline/NURBS faces; exotic procedural surfaces degrade cleanly without crashing.
+- **G-code SVG:** Large toolpath exports downsample SVG segments (capped at 40,000 segments) so exported SVG files stay compact while PNG rasters draw all moves.
 
 ## License
 

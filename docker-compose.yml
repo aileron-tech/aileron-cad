@@ -1,24 +1,24 @@
-# dwg2png as a one-shot conversion service for a RAG ingestion pipeline.
+# Aileron CAD as a one-shot ingestion service for CAD, STEP, PCB, and 3D-print files.
 #
-#   mkdir -p input output && cp *.dwg input/
-#   docker compose run --rm dwg2png            # uses the default command below
-#   docker compose run --rm dwg2png /work/input/file.dwg --out /work/output --size 6000 --tiles
+#   mkdir -p input output && cp *.dwg *.step *.kicad_pcb *.stl input/
+#   docker compose run --rm aileron-cad
+#   docker compose run --rm aileron-cad /work/input/part.step --out /work/output --size 3000 --svg
 #
-# Output under ./output: img/ (page PNGs), tiles/ (readable crops), labels/
-# (position-referenced text layer), json/ (per-file index), report.html.
+# Output under ./output: img/ (page PNGs and optional SVGs), tiles/ (readable crops),
+# labels/ (position-referenced text layer), json/ (per-file IndexDoc), report.html.
 
 services:
-  dwg2png:
+  aileron-cad:
     build: .
-    image: dwg2png:latest
+    image: aileron-cad:latest
     volumes:
       - ./input:/work/input:ro
       - ./output:/work/output
-    # Convert every DWG under input/ into high-res pages + tiles + text layer.
+    # Convert all supported engineering files under input/ into pages, tiles, and text layers.
     command:
       ["/work/input", "--out", "/work/output", "--size", "6000", "--tiles", "--no-compare"]
-    # 4 GB tolerates worst-case ~50 MB drawings (parse-bound). Normal DWGs
-    # (<=5 MB) need ~1 GB; see MEASUREMENTS.md.
+    # 4 GB accommodates large (~50 MB) DWG files (parse-bound). Smaller files
+    # (<=5 MB) typically fit in 1 GB; see MEASUREMENTS.md.
     deploy:
       resources:
         limits:

@@ -1,113 +1,103 @@
 ---
-name: dwg2png
-description: Render DWG, DXF and SVG drawings to PNG previews, vector SVG pages and tiles, extract native text with pixel positions, and build a searchable metadata index. Use for AutoCAD files, SVG blueprints, CAD drawing previews, text extraction, or drawing ingestion for RAG, search and vision models.
+name: aileron-cad
+description: Convert and index engineering files across DWG, DXF, SVG, STEP, KiCad PCB/Schematic, Gerber, Excellon Drill, STL, 3MF, OBJ, and G-code into PNG previews, vector SVG pages, readable tile crops, position-referenced text layers, and structured JSON metadata. Use for CAD drawings, 3D assemblies, PCB boards/schematics/Gerbers, 3D-print meshes/toolpaths, and RAG or VLM ingestion pipelines.
 ---
 
-# dwg2png
+# aileron-cad
 
-The dwg2png CLI ingests AutoCAD DWG (R13-R2018), text or binary DXF,
-and SVG drawings. It produces PNG previews, optional vector SVG pages, readable tiles,
-a native text layer with pixel positions, and a JSON index. CAD layouts
-include Model space and paper sheets. SVG uses one canvas. The tool runs
-offline on the CPU.
+`aileron-cad` (also shipped with a `dwg2png` compatibility alias) ingests 12 engineering file formats offline on CPU:
+
+- **2D CAD & Vector:** DWG (R13-R2018), DXF (ASCII and binary), SVG
+- **3D Mechanical CAD:** STEP (`.step`, `.stp`, ISO-10303-21 AP203/AP214/AP242)
+- **PCB & Electronics:** KiCad PCB (`.kicad_pcb`), KiCad Schematic (`.kicad_sch`), Gerber RS-274X (`.gbr`, `.gtl`, `.gbl`, `.gts`, `.gbs`, `.gto`, `.gbo`, `.gm1`, `.gko`), Excellon Drill (`.drl`, `.xln`)
+- **3D Printing:** STL (binary and ASCII), 3MF (`.3mf`), Wavefront OBJ (`.obj`), slicer G-code (`.gcode`, `.gco`)
+
+Each run writes page PNGs, optional vector SVGs (`--svg`), optional ~1500 px readable tile crops (`--tiles`), lossless pixel-anchored text layers (`labels/*.json`), structured per-file metadata (`json/*.json`), and an HTML report (`report.html`).
 
 ## Get the tool
 
-Prefer the Docker image (self-contained, includes a font with broad script
-coverage); fall back to a release binary or building from source. Source repo:
-`aileron-tech/dwg2png`.
+Prefer the Docker image (self-contained, bundles DejaVu Sans with Latin and Cyrillic coverage) or build from source:
 
 ```bash
-# A) Docker (build once from the repo)
-git clone https://github.com/aileron-tech/dwg2png && cd dwg2png
-docker build -t dwg2png:latest .
+# A) Docker (exposes both aileron-cad and dwg2png)
+docker build -t aileron-cad:latest .
 
-# B) Prebuilt binary (macOS arm64/x64, Linux x64, Windows x64)
-gh release download --repo aileron-tech/dwg2png --pattern '*linux*'
-tar -xzf dwg2png-*-linux-gnu.tar.gz   # -> ./dwg2png
-
-# C) From source
-cargo build --release --bin dwg2png   # -> target/release/dwg2png
+# B) From source (builds both target/release/aileron-cad and target/release/dwg2png)
+cargo build --release
 ```
 
-Native runs need a TrueType font; default is macOS Arial. On Linux/Docker set
-`DWG2PNG_FONT` (the image sets it to DejaVu Sans) or pass `--font /path.ttf`.
-Use a font whose glyph coverage matches the drawings' labels.
+Native runs require a TrueType font. Default lookup order: `--font TTF`, `AILERON_CAD_FONT`, `DWG2PNG_FONT`, then `/System/Library/Fonts/Supplemental/Arial.ttf`. In Docker, both environment variables default to `/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf`.
 
 ## Run it
 
 ```bash
-# whole folder -> high-res pages + tiles + text layer + index
-dwg2png input/ --out out --size 6000 --tiles --no-compare
+# Directory or mixed files -> high-res pages, tiles, vector SVGs, text layer, JSON index
+aileron-cad input/ --out out --size 6000 --tiles --svg --no-compare
 
 # Docker equivalent
 docker run --rm -v "$PWD/input:/work/input:ro" -v "$PWD/out:/work/out" \
-  dwg2png:latest /work/input --out /work/out --size 6000 --tiles --no-compare
+  aileron-cad:latest /work/input --out /work/out --size 6000 --tiles --no-compare
+
+# Companion servers (must be the first argument)
+aileron-cad --mcp
+aileron-cad --apify
 ```
 
-Inputs may be files or directories. Folders are searched recursively for DWG, DXF and SVG files. Key flags:
+Inputs may be files or directories. Directories are traversed recursively for all 23 supported extensions; format detection inspects file content first and falls back to extension.
 
-- `--out DIR` — output root (default `out`)
-- `--size PX` — long-edge pixels (default 3000, up to 12000)
-- `--tiles` — also emit ~1500 px readable crops (`--tile-size N` to change)
-- `--svg` writes a vector SVG per page alongside its PNG, including DWG and DXF conversions.
-- `--font TTF` — typeface (or `DWG2PNG_FONT` env)
-- `--no-compare` — skip the ground-truth PDF comparison (no `pdftoppm` needed)
+Key flags (full reference in [references/cli.md](references/cli.md)):
 
-Full flag reference: see [references/cli.md](references/cli.md).
+- `--out DIR`: output root (default `out`)
+- `--size PX`: long-edge pixels per page (default `3000`, clamped `512..12000`)
+- `--tiles`: emit `1500` px readable crops (`--tile-size N` overrides, clamped `256..4000`)
+- `--svg`: emit one vector SVG per page alongside each PNG
+- `--font TTF`: TrueType font path (overrides `AILERON_CAD_FONT` / `DWG2PNG_FONT`)
+- `--no-compare`: skip ground-truth sibling PDF rasterization (avoids `pdftoppm`)
 
-## What it produces (under `--out`)
+## Output layout (`--out`)
 
 ```
 out/
-  img/fNN-pMM.svg        vector pages when --svg is enabled
-  img/fNN-pMM.png        page previews (p00 = Model space, then paper sheets)
-  tiles/fNN-pMM/rRcC.png readable crops + tiles.json (per-tile labels)
-  labels/fNN-pMM.json    text layer: exact strings + pixel x,y,w,h + layer + color
-  json/fNN.json          per-file index: layers, blocks, attributes, histogram
-  report.html            self-contained report (toggleable SVG text overlay)
+  img/fNN-pMM.png          page PNG previews
+  img/fNN-pMM.svg          vector SVG pages (when --svg is set)
+  tiles/fNN-pMM/rRcC.png   readable tile crops (when --tiles or --tile-size is set)
+  tiles/fNN-pMM/tiles.json tile manifest with tile-local labels
+  labels/fNN-pMM.json      native text layer: exact strings + pixel x,y,w,h + layer + color
+  json/fNN.json            per-file IndexDoc (common fields + geometry_3d / pcb / print_3d)
+  report.html              self-contained HTML report with toggleable SVG text overlay
 ```
 
-`fNN` = file index, `pMM` = page index. Output schemas:
-[references/outputs.md](references/outputs.md).
+`fNN` is the zero-padded file index; `pMM` is the zero-padded page index. Schemas: [references/outputs.md](references/outputs.md).
 
-## Reading every label (the key idea)
+## Pages generated per format
 
-CAD labels are sub-pixel against a large drawing extent, and VLMs downscale
-images on input — so a single raster never makes every label legible. Two
-channels solve this; use both:
+- **DWG / DXF:** `p00` = `Model`, followed by paper-space layouts with viewport projection.
+- **SVG:** `p00` = `Model`.
+- **STEP:** `p00` = `Engineering 4-View`, `p01` = `Isometric Assembly`.
+- **KiCad PCB:** `p00` = `Top Copper & Assembly`, `p01` = `Bottom Copper & Silkscreen`.
+- **KiCad Schematic:** `p00` = `Schematic`.
+- **Gerber RS-274X:** `p00` = `Gerber <layer>`.
+- **Excellon Drill:** `p00` = `Drill Map` (with color-coded hits and `DRILL TABLE` labels).
+- **STL / 3MF / OBJ:** `p00` = `3D Print 4-View`, `p01` = `Isometric Preview`.
+- **G-code:** `p00` = `G-code Isometric Toolpath`, `p01` = `G-code Top & Side Views`.
 
-1. **Text layer** (`labels/*.json`) — strings come from native drawing text, each anchored to a pixel box.
-   Text converted to paths in the source SVG is available in the image. This is the reliable
-   channel for "read every label" and for grounded citations.
-2. **Tiles** (`--tiles`) — ~1500 px crops where text is large enough to read
-   visually; each tile's `tiles.json` carries the labels inside it.
+## Reading every label (VLM and search)
 
-## Using it in a RAG / VLM pipeline
+Fine CAD text and PCB silkscreen labels are sub-pixel in full-sheet previews and are further downscaled by VLMs. Combine two channels:
 
-The text layer + index give OCR-free, positionally-grounded text; the tiles give
-readable image context. Build chunks from the labels and attach geometry as
-metadata for citations. A ready-made helper:
+1. **Text layer (`labels/*.json`) and metadata (`json/*.json`):** strings come directly from source files (CAD text/attributes, STEP part/dimension annotations, PCB reference designators/net labels/drill tables, 3D-print summary labels) without OCR, anchored to exact pixel boxes.
+2. **Tiles (`--tiles`):** ~1500 px crops where small labels are visually legible, paired with per-tile label lists in `tiles.json`.
+
+## RAG / VLM pipeline helper
 
 ```bash
-# cluster labels into embed-ready chunks (JSONL) with {file,page,layer,bbox}
 python3 scripts/labels_to_chunks.py out/labels --out chunks.jsonl
 ```
 
-Patterns (chunking, embedding, citation, multimodal): see
-[references/rag.md](references/rag.md).
+Clusters labels per page and layer by spatial proximity into JSONL records with `{file, page, layer, bbox, n_labels}` metadata. Patterns: [references/rag.md](references/rag.md).
 
-## Requirements & sizing
+## Resource notes
 
-- Image ~81 MB; binary ~2.3 MB. No GPU/C deps.
-- Typical file (≤1 MB): ~1–2 s, 200–450 MB RAM. Large 40–50 MB drawings:
-  ~25–30 s, **~2.8 GB RAM** (parse-bound) — give those a high-memory queue.
-- Memory tracks DWG **file size**, not render resolution. Process one DWG per
-  invocation; scale out with parallel workers/replicas.
-
-## Notes
-
-- Not rendered (but counted/indexed): hatch fills, dimension geometry (its text
-  *is* captured), leaders, lineweights. Drawings stay recognizable.
-- A corrupt/unreadable DWG degrades to a placeholder via failsafe parsing instead
-  of crashing — safe for batch ingestion.
+- Pure Rust, no GPU, no C libraries, crash-isolated per file (`catch_unwind`).
+- Typical DWG (<= 1 MB, 3 pages): ~1-2 s, 200-450 MB RAM. Large 40-50 MB DWG: ~25-30 s, ~2.8 GB RAM (parse-bound).
+- Memory scales with input file size (especially large DWGs), not render resolution. Scale horizontally by processing files in parallel workers.

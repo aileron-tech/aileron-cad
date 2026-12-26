@@ -165,3 +165,101 @@ fn render_svg_png(input: &Path, out: &Path, size: &str) {
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success() && stderr.contains("1/1 files ok"), "{stderr}");
 }
+
+/* Layout-less DXF (no LAYOUT objects in OBJECTS) falls back to *Model_Space / doc.entities(). */
+#[test]
+fn layoutless_dxf_renders_model_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let minimal_dxf = dir.path().join("no-layouts.dxf");
+    let content = "\
+0
+SECTION
+2
+ENTITIES
+0
+LINE
+8
+0
+10
+0.0
+20
+0.0
+30
+0.0
+11
+100.0
+21
+0.0
+31
+0.0
+0
+LINE
+8
+0
+10
+100.0
+20
+0.0
+30
+0.0
+11
+100.0
+21
+60.0
+31
+0.0
+0
+CIRCLE
+8
+0
+10
+50.0
+20
+30.0
+30
+0.0
+40
+15.0
+0
+TEXT
+8
+0
+10
+10.0
+20
+10.0
+30
+0.0
+40
+8.0
+1
+GEAR-TEST
+0
+ENDSEC
+0
+EOF
+";
+    std::fs::write(&minimal_dxf, content).unwrap();
+    let out = dir.path().join("out-minimal");
+    let (stderr, labels, index) = render(&minimal_dxf, &out);
+    assert!(stderr.contains("1/1 files ok"), "{stderr}");
+    assert_eq!(index["entity_count"].as_u64(), Some(4));
+    assert!(labels.iter().any(|(t, _)| t == "GEAR-TEST"), "{labels:?}");
+    let pixmap = tiny_skia::Pixmap::load_png(out.join("img/f00-p00.png")).unwrap();
+    let ink = pixmap.pixels().iter().filter(|p| p.red() < 245 || p.green() < 245 || p.blue() < 245).count();
+    assert!(ink > 100, "expected drawn geometry on layout-less DXF, got {ink} ink pixels");
+
+    // Also verify the real-world dxfrw / CadQuery layout-less fixture when present.
+    let fixture = Path::new("/Users/alexeus/aileron/aileron-cad-fixtures/existing/cadquery-gear.dxf");
+    if fixture.is_file() {
+        let out_gear = dir.path().join("out-gear");
+        let (stderr_gear, _, index_gear) = render(fixture, &out_gear);
+        assert!(stderr_gear.contains("1/1 files ok"), "{stderr_gear}");
+        assert_eq!(index_gear["entity_count"].as_u64(), Some(725));
+        let page_png = out_gear.join("img/f00-p00.png");
+        assert!(page_png.is_file(), "missing rendered Model page for cadquery-gear.dxf");
+        let pix = tiny_skia::Pixmap::load_png(&page_png).unwrap();
+        let gear_ink = pix.pixels().iter().filter(|p| p.red() < 245 || p.green() < 245 || p.blue() < 245).count();
+        assert!(gear_ink > 1000, "expected visible gear geometry, got {gear_ink} ink pixels");
+    }
+}

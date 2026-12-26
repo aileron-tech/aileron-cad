@@ -57,7 +57,7 @@ pub fn text_contours(
             let mut last: Option<GPoint> = None;
             for curve in &outline.curves {
                 let start = curve_start(curve);
-                if last.map_or(true, |l| dist(l, start) > GAP_EPS) {
+                if last.is_none_or(|l| dist(l, start) > GAP_EPS) {
                     if cur.len() >= 2 {
                         contours.push(std::mem::take(&mut cur));
                     } else {

@@ -39,7 +39,7 @@ fn median_text_height(doc: &CadDocument) -> f64 {
 
 struct LayoutRef {
     name: String,
-    block_record: u64,
+    block_record: Option<u64>,
     tab_order: i16,
     paper: Option<(f64, f64)>,
 }
@@ -54,38 +54,64 @@ pub fn build_pages(doc: &CadDocument, font: &FontVec) -> Vec<Page> {
         .filter_map(|o| match o {
             ObjectType::Layout(l) => Some(LayoutRef {
                 name: l.name.clone(),
-                block_record: l.block_record.value(),
+                block_record: Some(l.block_record.value()),
                 tab_order: l.tab_order,
                 paper: Some((l.paper_width, l.paper_height)),
             }),
             _ => None,
         })
         .collect();
+
+    // Layout-less DXFs (e.g. written by dxfrw / CadQuery) omit `LAYOUT` objects in `OBJECTS`.
+    // Fall back to the `*Model_Space` block record (case-insensitive) or directly to `doc.entities()`.
+    if !layouts.iter().any(|l| l.name.eq_ignore_ascii_case("Model")) {
+        let ms_handle = doc
+            .block_records
+            .iter()
+            .find(|b| b.name.eq_ignore_ascii_case("*Model_Space") && !b.entity_handles.is_empty())
+            .map(|b| b.handle.value());
+        if ms_handle.is_some() || doc.entity_count() > 0 {
+            layouts.push(LayoutRef {
+                name: "Model".to_string(),
+                block_record: ms_handle,
+                tab_order: 0,
+                paper: None,
+            });
+        }
+    }
+
     layouts.sort_by(|a, b| {
-        let am = a.name == "Model";
-        let bm = b.name == "Model";
+        let am = a.name.eq_ignore_ascii_case("Model");
+        let bm = b.name.eq_ignore_ascii_case("Model");
         bm.cmp(&am).then(a.tab_order.cmp(&b.tab_order))
     });
 
     // Tessellate model space once; reuse for every viewport projection.
-    let model_handle = layouts.iter().find(|l| l.name == "Model").map(|l| l.block_record);
-    let (model_prims, model_labels) = match model_handle {
-        Some(h) => tessellate_block(&ctx, doc, h),
-        None => (Vec::new(), Vec::new()),
+    let model_layout = layouts.iter().find(|l| l.name.eq_ignore_ascii_case("Model"));
+    let (model_prims, model_labels, fallback_entity_count) = match model_layout {
+        Some(ml) => match ml.block_record {
+            Some(h) => {
+                let (prims, labels) = tessellate_block(&ctx, doc, h);
+                (prims, labels, 0)
+            }
+            None => tessellate_all_entities(&ctx, doc),
+        },
+        None => (Vec::new(), Vec::new(), 0),
     };
 
     let mut pages = Vec::new();
     for lay in layouts {
-        let Some(br) = doc.block_records.iter().find(|b| b.handle.value() == lay.block_record) else {
-            continue;
-        };
-        let entity_count = br.entity_handles.len();
-        let is_model = lay.name == "Model";
-        if !is_model && entity_count == 0 {
-            continue;
-        }
-
+        let is_model = lay.name.eq_ignore_ascii_case("Model");
         if is_model {
+            let entity_count = match lay.block_record {
+                Some(h) => {
+                    let Some(br) = doc.block_records.iter().find(|b| b.handle.value() == h) else {
+                        continue;
+                    };
+                    br.entity_handles.len()
+                }
+                None => fallback_entity_count,
+            };
             let bounds = framed_bounds(&model_prims);
             pages.push(Page {
                 name: lay.name,
@@ -96,6 +122,17 @@ pub fn build_pages(doc: &CadDocument, font: &FontVec) -> Vec<Page> {
                 entity_count,
                 paper: lay.paper,
             });
+            continue;
+        }
+
+        let Some(br) = lay
+            .block_record
+            .and_then(|h| doc.block_records.iter().find(|b| b.handle.value() == h))
+        else {
+            continue;
+        };
+        let entity_count = br.entity_handles.len();
+        if entity_count == 0 {
             continue;
         }
 
@@ -148,6 +185,18 @@ fn tessellate_block(ctx: &Ctx, doc: &CadDocument, block_handle: u64) -> (Vec<Pri
         }
     }
     (prims, labels)
+}
+
+fn tessellate_all_entities(ctx: &Ctx, doc: &CadDocument) -> (Vec<Prim>, Vec<Label>, usize) {
+    let mut prims = Vec::new();
+    let mut labels = Vec::new();
+    let mut count = 0usize;
+    let mut sink = Sink { prims: &mut prims, labels: &mut labels };
+    for e in doc.entities() {
+        count += 1;
+        emit(ctx, e, &Aff::IDENTITY, Rgb::BLACK, 0, &mut sink);
+    }
+    (prims, labels, count)
 }
 
 /// Project model prims + labels through one floating viewport.

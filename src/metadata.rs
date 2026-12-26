@@ -288,10 +288,8 @@ pub fn extract_with_format(
             EntityType::MText(m) => {
                 push_text(&decode_text_codes(&strip_mtext(&m.value)), &mut text_samples, &mut seen_text)
             }
-            EntityType::AttributeEntity(a) => {
-                if attributes.len() < MAX_ATTRS && !a.value.trim().is_empty() {
-                    attributes.push(Attr { tag: a.tag.clone(), value: a.value.clone() });
-                }
+            EntityType::AttributeEntity(a) if attributes.len() < MAX_ATTRS && !a.value.trim().is_empty() => {
+                attributes.push(Attr { tag: a.tag.clone(), value: a.value.clone() });
             }
             EntityType::Insert(ins) => {
                 for a in &ins.attributes {

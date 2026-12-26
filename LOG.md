@@ -158,3 +158,45 @@ inspected by eye: the DXF house plan and the two-floor plan.
 or payment.
 
 - Add SVG input and optional per-layout vector SVG export for DWG, DXF and SVG. Render PNG previews and tiles from the exported geometry when SVG is enabled so that reopening the export at the same size yields the same pixels.
+
+## 2026-12-26 - Aileron CAD v0.2.0: STEP, PCB, and 3D-print engines
+
+**Goal:** Expand `dwg2png` into `aileron-cad` v0.2.0 (AGPL-3.0-only) covering 2D CAD (DWG, DXF, SVG), 3D mechanical CAD (STEP), PCB/electronics (KiCad PCB, KiCad Schematic, Gerber RS-274X, Excellon Drill), and 3D printing (STL, 3MF, OBJ, G-code) while keeping `dwg2png` as a compatibility binary alias.
+
+**Changes:**
+- **Core & CLI (`src/lib.rs`, `src/cli.rs`, `src/main.rs`, `src/bin/dwg2png.rs`, `src/metadata.rs`, `src/geom3d.rs`):**
+  - Renamed package to `aileron-cad` v0.2.0 with primary binary `aileron-cad` and compatibility binary `dwg2png` (`AILERON_CAD_FONT` with `DWG2PNG_FONT` fallback).
+  - Added `CadFormat` enum covering 12 formats and 23 extensions with content-first `detect_format` and extension fallback in `format_of`.
+  - Extended `IndexDoc` with `format` plus optional `geometry_3d` (`Geometry3dMeta`), `pcb` (`PcbMeta`), and `print_3d` (`Print3dMeta`).
+  - Added shared 3D geometry/rendering module `src/geom3d.rs` (mesh topology/overhang checks, orthographic/isometric projections, Z-buffered rasterization, 4-view/single-view layouts, SVG export) and unified page writer `write_raster_page`.
+- **STEP engine (`src/step.rs`, `tests/step_integration.rs`):**
+  - Pure-Rust ISO-10303-21 (AP203/AP214/AP242) lexer/parser, unit normalization via `GLOBAL_UNIT_ASSIGNED_CONTEXT`, `AXIS2_PLACEMENT_3D` assembly transforms, B-Rep curve/surface tessellation (planes with hole-bridged ear clipping, cylinders, cones, spheres, tori with periodic `v`-angle unwrapping, simple and complex rational NURBS), and 2-page output (`Engineering 4-View`, `Isometric Assembly`).
+- **PCB engine (`src/pcb.rs`, `tests/pcb_integration.rs`):**
+  - Pure-Rust parsers and renderers for KiCad 6-10 `.kicad_pcb` (2 pages: `Top Copper & Assembly`, `Bottom Copper & Silkscreen`; handles both legacy numeric net tables and KiCad 10 inline named nets), KiCad `.kicad_sch` (`Schematic`), Gerber RS-274X (multi-line and unwrapped single-line streams, arcs, regions, `LPC` polarity), and Excellon drill (`Drill Map` with color-coded hits and `DRILL TABLE`).
+- **3D-print engine (`src/print3d.rs`, `tests/print3d_integration.rs`):**
+  - Pure-Rust parsers and renderers for binary/ASCII STL (including `solid`-prefixed binary headers detected via `84 + N*50 == len` and tabbed ASCII headers), 3MF (ZIP/XML, unit scaling, multi-part 3x4 affine transforms), Wavefront OBJ (n-gons, negative indices), and slicer G-code (`;LAYER:` and Z-change layer detection, `G0`/`G1`/`G2`/`G3`, relative modes, SVG segment downsampling).
+- **Packaging & docs (`README.md`, `Dockerfile`, `docker-compose.yml`, `LOG.md`, `skill/`):**
+  - Updated `Dockerfile` to build `aileron-cad`, expose a `/usr/local/bin/dwg2png` symlink, and set both `AILERON_CAD_FONT` and `DWG2PNG_FONT`.
+  - Updated `docker-compose.yml`, `README.md`, and `skill/` documentation for all 12 formats and exact CLI flags.
+
+**Verification (OSS fixture suites, 0 warnings):**
+- **STEP (`cargo test --lib step` 6/6, `cargo test --test step_integration` 4/4):**
+  - `as1-oc-214.stp`: `200.00 x 150.00 x 84.00 mm`, 9 products, 13 NAUOs, 5 solids, 53 faces (25 planar, 28 complex rational B-spline), 6,644 tris, `1752.84 cm2`, `837.09 cm3`.
+  - `featuretype.step`: `127.00 x 63.50 x 34.93 mm` (normalized from inches), 96 faces, 2,701 tris, `347.17 cm2`, `190.60 cm3`, manifold=`true`.
+  - `flange-68095k348.step`: `152.40 x 152.40 x 25.40 mm` (normalized from inches), 28 faces, 1,904 tris, `461.95 cm2`, `260.16 cm3`, manifold=`true`.
+- **PCB (`cargo test --lib pcb` 7/7, `cargo test --test pcb_integration` 5/5):**
+  - `complex_hierarchy_k8.kicad_pcb`: `100.69 x 80.03 mm`, 2 Cu layers, 68 footprints, 24 BOM groups, 52 nets, 365 tracks, 165 pads.
+  - `pic_programmer.kicad_pcb`: `160.02 x 99.06 mm`, 2 Cu layers, 63 footprints, 38 BOM groups, 111 inline named nets, 370 tracks, 6 vias, 247 pads.
+  - `complex_hierarchy_k8.kicad_sch`: 27 symbols, 44 wires, 2 sub-sheets; `pic_programmer.kicad_sch`: 105 symbols, 131 wires, 1 sub-sheet.
+  - 5 Gerber RS-274X files (`clockblock-F_Cu.gbr` 15,710 draws, `clockblock-B_Cu.gbr` 7,022 draws, `clockblock-Edge_Cuts.gbr` 36 draws, unwrapped single-line `pcbtools-top_copper.gtl` 2,522 draws, `pcbtools-board_outline.gko` 481 draws) and `clockblock.drl` (206 drill hits across 5 tools).
+- **3D Print (`cargo test --lib print3d` 5/5, `cargo test --test print3d_integration` 10/10):**
+  - `20mm-xyz-cube-binary.stl`: `20.00 x 20.00 x 20.00 mm`, 260 tris, `7.94 cm3`, watertight=`true`, overhang `1.2%`.
+  - `plate-holes-binary.stl`: `203.20 x 304.80 x 12.70 mm`, 1,252 tris, `767.36 cm3`, watertight=`true`, overhang `3.5%`.
+  - `mechanical-part-ascii.stl`: `4.94 x 4.43 x 1.20 mm`, 572 tris, watertight=`true`, overhang `0.0%`.
+  - `sphere-with-hole-ascii.stl`: `3.00 x 3.00 x 3.00 mm`, 285 tris, watertight=`false`, manifold=`true`, overhang `11.9%`.
+  - `cube_gears.3mf`: `168.00 x 125.10 x 33.60 mm`, 17 objects, 25,692 tris, `112.37 cm3`, overhang `3.1%`.
+  - `torus.3mf`: `24.00 x 23.95 x 3.96 mm`, 2,200 tris, `0.78 cm3`, watertight=`true`, overhang `18.2%`.
+  - `fandisk.obj`: `1.69 x 0.86 x 1.56 mm`, 5,750 tris, 2,877 verts, watertight=`true`, overhang `7.0%`.
+  - `puzzle_all_cura.gcode`: Cura 2.3.1, 119 `;LAYER:` layers, 0.2 mm height, 19,604 extrusion / 10,652 travel moves, `3206.5 mm` filament, `3485 s`, 195 C / 50 C.
+  - `benchy_slic3r_prusa.gcode`: Slic3r 1.33.3-prusa3d, 240 Z-change layers, 0.2 mm height, 45,504 extrusion / 4,183 travel moves, `4913.4 mm` filament, 200 C / 55 C.
+

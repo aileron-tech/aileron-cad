@@ -1,124 +1,63 @@
-# dwg2png Skill
+# aileron-cad Skill
 
-> **Install:** `npx skills add https://github.com/aileron-tech/dwg2png --skill dwg2png` | [skills.sh](https://skills.sh)
->
-> Ships in the [`aileron-tech/dwg2png`](https://github.com/aileron-tech/dwg2png) tool repo under `skill/`.
+Ships in the `aileron-cad` repository under `skill/`.
 
-**Drawing ingestion for AI applications.** Turn AutoCAD **DWG** and **DXF**
-files or **SVG** drawings into PNG previews, vector SVG pages, readable tiles, native text with
-pixel positions, and a metadata index for RAG, search and vision models.
-The tool runs offline on the CPU.
+Multi-format engineering file ingestion for AI pipelines. `aileron-cad` (with `dwg2png` compatibility alias) converts 2D CAD (DWG, DXF, SVG), 3D mechanical CAD (STEP), PCB/electronics (KiCad PCB, KiCad Schematic, Gerber RS-274X, Excellon Drill), and 3D-printing files (STL, 3MF, OBJ, G-code) into PNG previews, optional vector SVGs, readable tile crops, position-referenced text layers, and structured JSON metadata. Runs offline on CPU.
 
----
+## Scope
 
-## Scope & Purpose
+This skill guides an agent through running `aileron-cad` and consuming its artifacts:
 
-This skill helps an agent run the `dwg2png` tool and consume its output:
+- Render layouts, orthographic/isometric 3D views, PCB copper/silkscreen layers, schematics, Gerbers, drill maps, and G-code toolpaths to PNG and optional SVG
+- Extract pixel-anchored text layers (`labels/*.json`) without OCR
+- Generate readable tile crops (`--tiles`) for VLM inspection
+- Read structured per-file `IndexDoc` metadata (`json/*.json`) including `geometry_3d`, `pcb`, and `print_3d`
+- Feed outputs into RAG and multimodal pipelines
 
-* Render each DWG or DXF layout, or the single SVG canvas, to PNG
-* Emit a text layer: every label as **exact text + pixel box** (no OCR)
-* Emit readable tiles so a VLM can read labels visually
-* Extract a per-file index: layers, blocks, title-block attributes, entity histogram
-* Wire the output into RAG / multimodal pipelines
+## Supported formats (12 formats, 23 extensions)
 
----
+- **2D CAD & Vector:** `.dwg`, `.dxf`, `.svg`
+- **3D Mechanical CAD:** `.step`, `.stp`
+- **PCB & Electronics:** `.kicad_pcb`, `.kicad_sch`, `.gbr`, `.gtl`, `.gbl`, `.gts`, `.gbs`, `.gto`, `.gbo`, `.gm1`, `.gko`, `.drl`, `.xln`
+- **3D Printing:** `.stl`, `.3mf`, `.obj`, `.gcode`, `.gco`
 
-## When to Use This Skill
-
-**Triggers:**
-* DWG, DXF, and SVG drawings and blueprints
-* "DWG to PNG", rendering or previewing CAD drawings
-* Extracting text / labels / title-block attributes from CAD
-* Building a RAG or multimodal pipeline over CAD drawings
-* Running the `dwg2png` CLI or Docker image
-
-**Use cases:**
-* Convert a folder of drawings into page previews + tiles for review
-* Pull exact label text + positions out of a drawing (no OCR)
-* Index title-block attributes (IDs, areas, etc.) and layer/block inventory
-* Feed drawings into a retrieval chain with grounded citations
-
----
-
-## Quick Reference
-
-### Get the tool
+## Quick reference
 
 ```bash
-# Docker (self-contained; bundles a font)
-git clone https://github.com/aileron-tech/dwg2png && cd dwg2png
-docker build -t dwg2png:latest .
+# Build from source (produces aileron-cad and dwg2png)
+cargo build --release
 
-# or a prebuilt binary (macOS arm64/x64, Linux x64, Windows x64)
-gh release download --repo aileron-tech/dwg2png --pattern '*linux*'
-```
+# Or build the container image
+docker build -t aileron-cad:latest .
 
-### Run
+# Convert a folder of mixed engineering files
+aileron-cad input/ --out out --size 6000 --tiles --svg --no-compare
 
-```bash
-dwg2png input/ --out out --size 6000 --tiles --svg --no-compare
-```
-
-### Output (`out/`)
-
-```
-img/fNN-pMM.png        page previews (p00 = Model space)
-tiles/fNN-pMM/...      readable crops + tiles.json (per-tile labels)
-labels/fNN-pMM.json    text layer: exact strings + pixel x,y,w,h + layer + color
-json/fNN.json          index: layers, blocks, attributes, histogram
-report.html            self-contained report (toggleable text overlay)
-```
-
----
-
-## Skill Structure
-
-```
-dwg2png/
-  SKILL.md                     # workflow: get / run / consume output
-  README.md                    # this file (overview)
-  references/
-    cli.md                     # full CLI flags, invocations, perf
-    outputs.md                 # labels / index / tile-manifest schemas
-    rag.md                     # RAG + multimodal integration patterns
-  scripts/
-    labels_to_chunks.py        # cluster the text layer into embed-ready chunks
-```
-
----
-
-## RAG in one step
-
-```bash
+# Cluster labels into RAG chunks
 python3 scripts/labels_to_chunks.py out/labels --out chunks.jsonl
-# -> {"text": "...", "metadata": {"file","page","layer","bbox","n_labels"}}
 ```
 
-Embed `text`; keep `metadata` for filtering and grounded citations. Pair with the
-`tiles/*.png` crops for multimodal answers. See
-[references/rag.md](references/rag.md).
+## Skill structure
 
----
-
-## Requirements
-
-* Image ~81 MB; binary ~2.3 MB; no GPU / C libraries.
-* Typical DWG (≤1 MB): ~1–2 s, 200–450 MB RAM. Large 40–50 MB drawings:
-  ~25–30 s, ~2.8 GB RAM (parser-bound) — route to a high-memory queue.
-* One DWG per invocation; scale out with parallel workers.
-
----
+```
+skill/
+  SKILL.md                     # workflow: install, run, consume outputs
+  README.md                    # overview
+  references/
+    cli.md                     # exact CLI flags, env vars, format behavior
+    outputs.md                 # labels, IndexDoc (geometry_3d/pcb/print_3d), tile schemas
+    rag.md                     # RAG and VLM integration patterns
+  scripts/
+    labels_to_chunks.py        # spatial label clustering into JSONL chunks
+```
 
 ## Resources
 
-* **Full workflow**: [SKILL.md](SKILL.md)
-* **CLI reference**: [references/cli.md](references/cli.md)
-* **Output schemas**: [references/outputs.md](references/outputs.md)
-* **RAG integration**: [references/rag.md](references/rag.md)
-* **Source**: https://github.com/aileron-tech/dwg2png
-
----
+- **Workflow:** [SKILL.md](SKILL.md)
+- **CLI reference:** [references/cli.md](references/cli.md)
+- **Output schemas:** [references/outputs.md](references/outputs.md)
+- **RAG patterns:** [references/rag.md](references/rag.md)
 
 ## License
 
-MPL-2.0
+GNU AGPL-3.0-only

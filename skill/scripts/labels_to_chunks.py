@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Cluster a dwg2png text layer into embed-ready RAG chunks.
+"""Cluster an aileron-cad text layer into embed-ready RAG chunks.
 
-Reads dwg2png `labels/*.json` (a directory or a single file), groups labels per
-page and layer by spatial proximity, and writes JSONL chunks:
+Reads aileron-cad `labels/*.json` (a directory or a single file), groups labels
+per page and layer by spatial proximity, and writes JSONL chunks:
 
     {"text": "...", "metadata": {"file","page","layer","bbox","n_labels"}}
 

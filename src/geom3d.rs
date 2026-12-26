@@ -734,11 +734,14 @@ pub fn rasterize_mesh_into(
     }
 }
 
+/// Colored 3D polyline `(points, rgb, stroke_width)`.
+pub type ColoredPolyline3d = (Vec<Vec3>, (u8, u8, u8), f32);
+
 /// Rasterize colored 3D polylines with depth testing (useful for wireframes and G-code toolpaths).
 pub fn rasterize_polylines_3d(
     pixmap: &mut Pixmap,
     zbuf: &mut [f32],
-    polylines: &[(Vec<Vec3>, (u8, u8, u8), f32)],
+    polylines: &[ColoredPolyline3d],
     proj: &Projection,
     viewport: (u32, u32, u32, u32),
     depth_bias: f32,
@@ -845,7 +848,13 @@ pub fn append_mesh_svg(
         svg.push_str("<g>");
     }
 
-    let mut tris: Vec<(f32, [(f32, f32); 3], (u8, u8, u8))> = Vec::with_capacity(mesh.indices.len());
+    struct ProjectedTri {
+        avg_z: f32,
+        pts: [(f32, f32); 3],
+        color: (u8, u8, u8),
+    }
+
+    let mut tris: Vec<ProjectedTri> = Vec::with_capacity(mesh.indices.len());
     for &tri in &mesh.indices {
         let Some((va, vb, vc)) = mesh.tri_verts(tri) else { continue };
         let normal = (vb - va).cross(vc - va).normalize();
@@ -856,12 +865,16 @@ pub fn append_mesh_svg(
         let pb = proj.project(vb);
         let pc = proj.project(vc);
         let avg_z = (pa.2 + pb.2 + pc.2) / 3.0;
-        let col = shade_face(normal, proj, style.base_color);
-        tris.push((avg_z, [(pa.0, pa.1), (pb.0, pb.1), (pc.0, pc.1)], col));
+        let color = shade_face(normal, proj, style.base_color);
+        tris.push(ProjectedTri {
+            avg_z,
+            pts: [(pa.0, pa.1), (pb.0, pb.1), (pc.0, pc.1)],
+            color,
+        });
     }
-    tris.sort_by(|a, b| a.0.total_cmp(&b.0));
+    tris.sort_by(|a, b| a.avg_z.total_cmp(&b.avg_z));
 
-    for (_, pts, (r, g, b)) in &tris {
+    for ProjectedTri { pts, color: (r, g, b), .. } in &tris {
         let _ = write!(
             svg,
             r##"<polygon points="{:.1},{:.1} {:.1},{:.1} {:.1},{:.1}" fill="#{r:02x}{g:02x}{b:02x}" stroke="#{r:02x}{g:02x}{b:02x}" stroke-width="0.35"/>"##,
@@ -906,7 +919,7 @@ pub fn export_mesh_svg(
 
 /// Export colored 3D polylines as a vector SVG document.
 pub fn export_polylines_svg(
-    polylines: &[(Vec<Vec3>, (u8, u8, u8), f32)],
+    polylines: &[ColoredPolyline3d],
     proj: &Projection,
     width: u32,
     height: u32,

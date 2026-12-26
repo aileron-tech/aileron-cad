@@ -1,67 +1,87 @@
-# dwg2png CLI reference
+# aileron-cad CLI reference
 
 ## Synopsis
 
 ```
-dwg2png <file-or-dir>... [--out DIR] [--size PX] [--tiles] [--tile-size N] [--svg]
-                         [--font TTF] [--no-compare]
+aileron-cad <file-or-dir>... [--out DIR] [--font TTF] [--size PX] [--tiles] [--tile-size N] [--svg] [--no-compare]
+aileron-cad --mcp | --apify [args...]
+aileron-cad --help | -h
 ```
 
-Positional arguments are files or directories; directories are recursed for
-DWG, DXF and SVG files (case-insensitive). Multiple inputs may be given.
+The `dwg2png` binary alias accepts the exact same arguments and behavior.
+
+Positional arguments are files or directories. Directories are traversed recursively (sorted order) for all 23 supported extensions (case-insensitive):
+
+- 2D CAD / Vector: `.dwg`, `.dxf`, `.svg`
+- 3D Mechanical: `.step`, `.stp`
+- PCB / Electronics: `.kicad_pcb`, `.kicad_sch`, `.gbr`, `.gtl`, `.gbl`, `.gts`, `.gbs`, `.gto`, `.gbo`, `.gm1`, `.gko`, `.drl`, `.xln`
+- 3D Print: `.stl`, `.3mf`, `.obj`, `.gcode`, `.gco`
+
+Format detection checks the leading bytes of each file first (`detect_format`) and falls back to the filename extension (`format_of`).
 
 ## Flags
 
 | Flag | Default | Effect |
 |------|---------|--------|
-| `--out DIR` | `out` | Output root. Creates `img/`, `tiles/`, `labels/`, `json/`, `report.html`. |
-| `--size PX` | `3000` | Long-edge pixels of each page PNG. Clamped to 512–12000. |
-| `--tiles` | off | Also emit ~1500 px tile crops with per-tile labels. |
-| `--tile-size N` | 1500 | Tile edge in pixels (256–4000). Implies tiling. |
-| `--font TTF` | macOS Arial | TrueType font for text rendering. |
-| `--no-compare` | off | Skip ground-truth PDF comparison (avoids needing `pdftoppm`). |
+| `--out DIR` | `out` | Output directory. Creates `img/`, `json/`, `labels/`, `tiles/`, and `report.html`. |
+| `--font TTF` | See env vars below | TrueType font used for CAD labels and generated view annotations. |
+| `--size PX` | `3000` | Long-edge pixels of each page PNG, clamped to `512..12000`. |
+| `--tiles` | off | Emit `1500` px tile crops under `tiles/fNN-pMM/` with `tiles.json`. |
+| `--tile-size N` | `1500` | Tile edge in pixels, clamped to `256..4000`; implies tiling. |
+| `--svg` | off | Write one vector SVG (`img/fNN-pMM.svg`) alongside each PNG. |
+| `--no-compare` | off | Skip ground-truth sibling PDF rasterization (`pdftoppm`). |
+| `--help`, `-h` | - | Print usage text and exit `0`. |
+| `--mcp` | - | First argument only: hand off process to companion `dwg-mcp`. |
+| `--apify` | - | First argument only: hand off process to companion `dwg-apify`. |
 
-`--svg` writes a vector page next to each PNG. For DWG or DXF this
-converts the rendered CAD geometry into SVG paths. Run the CLI on the
-exported SVG at the same long-edge size to reproduce the PNG pixels.
+### Environment variables
 
-Environment: `DWG2PNG_FONT` sets the default font path (overridden by `--font`).
+Font lookup order:
 
-## Recommended invocations
+1. `--font TTF`
+2. `AILERON_CAD_FONT`
+3. `DWG2PNG_FONT`
+4. `/System/Library/Fonts/Supplemental/Arial.ttf`
+
+### Library-only metadata indexing
+
+The CLI always renders pages and writes `json/fNN.json`. For metadata-only extraction without rasterization from Rust code, call `aileron_cad::index_to_json(path: &Path) -> Result<IndexDoc, String>`.
+
+## Examples
 
 ```bash
-# Fast previews + text layer + index (default resolution, no tiles)
-dwg2png input/ --out out --no-compare
+# Default 3000 px previews, text layer, and structured JSON index
+aileron-cad input/ --out out --no-compare
 
-# RAG/VLM ingestion: high-res pages + readable tiles + text layer
-dwg2png input/ --out out --size 6000 --tiles --no-compare
+# High-resolution VLM / RAG ingestion with tiles and vector SVGs
+aileron-cad input/ --out out --size 6000 --tiles --svg --no-compare
 
-# Single file
-dwg2png drawing.dwg --out out --size 6000 --tiles --no-compare
+# Single STEP assembly or KiCad board
+aileron-cad assembly.stp board.kicad_pcb --out out --svg --no-compare
 
-# Linux/Docker with an explicit font
-DWG2PNG_FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf \
-  dwg2png input/ --out out --tiles --no-compare
+# Linux / Docker with explicit font
+AILERON_CAD_FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf \
+  aileron-cad input/ --out out --tiles --no-compare
+
+# DWG/DXF SVG round-trip check
+aileron-cad drawing.dxf --out out --size 2048 --svg --no-compare
+aileron-cad out/img/f00-p00.svg --out replay --size 2048 --no-compare
+cmp out/img/f00-p00.png replay/img/f00-p00.png
 ```
 
 ## Behavior notes
 
-- **Pages:** `p00` is Model space; subsequent pages are paper-space layouts.
-  Paper sheets project their model geometry through viewports (position, scale,
-  rotation), so a sheet renders like its plotted output.
-- **Ground-truth compare:** without `--no-compare`, if a sibling PDF whose name
-  matches a DWG is present and `pdftoppm` is on `PATH`, the report shows a
-  side-by-side. Omit it for headless ingestion.
-- **Exit/robustness:** a corrupt DWG yields a placeholder page rather than
-  failing the batch; per-file parse/render timings print to stderr.
-- **Stderr** carries progress + timing; **stdout** is unused (safe to ignore).
+- **Crash isolation:** each file is parsed and rendered inside `catch_unwind`; a malformed file records an error in the batch report instead of terminating the run.
+- **Companion lookup:** `--mcp` (`dwg-mcp`) and `--apify` (`dwg-apify`) search next to the current executable first, then `PATH`. Missing companions print the install URL and exit `127`.
+- **Streams:** progress and per-file parse/render timings print to `stderr`; `stdout` is unused.
+- **PDF comparison:** without `--no-compare`, a sibling PDF matching the input filename stem is rasterized via `pdftoppm` (page 1) and included in `report.html`.
 
-## Performance & memory (see also the project MEASUREMENTS.md)
+## Performance baseline (DWG, see project `MEASUREMENTS.md`)
 
-| Input | size flag | wall | peak RAM |
-|-------|-----------|------|----------|
-| ~0.7 MB, 3 pages | default 3000 | ~1.0 s | ~200 MB |
-| ~0.7 MB, 3 pages | `--size 6000 --tiles` | ~1.9 s | ~420 MB |
-| ~46 MB, 1 page | `--size 6000 --tiles` | ~27 s | ~2.8 GB |
+| Input | Flags | Wall | Peak RAM |
+|-------|-------|------|----------|
+| ~0.7 MB DWG, 3 pages | default (`3000`) | ~1.0 s | ~200 MB |
+| ~0.7 MB DWG, 3 pages | `--size 6000 --tiles` | ~1.9 s | ~420 MB |
+| ~46 MB DWG, 1 page | `--size 6000 --tiles` | ~27 s | ~2.8 GB |
 
-Memory scales with DWG size (parser-bound), not with `--size`/`--tiles`.
+Memory scales primarily with DWG model size (parser-bound), not output resolution.

@@ -1,51 +1,37 @@
-# Using dwg2png output in RAG / VLM chains
+# Using aileron-cad output in RAG and VLM pipelines
 
-dwg2png converts opaque DWGs into grounded, citable artifacts. Two retrieval
-channels, both lossless and offline.
+`aileron-cad` turns CAD, STEP, PCB, and 3D-print files into grounded text, structured JSON metadata, and readable image artifacts offline.
 
 ## Pipeline
 
 ```
-DWG ──[dwg2png]──▶ labels/*.json  (exact text + pixel bbox + page + layer)
-                   json/*.json     (index: layers, blocks, attributes)
-                   tiles/*.png      (readable crops for VLM input)
-                   img/*.png        (full-page previews)
-        │
-        ├─ text channel ─▶ chunk labels ─▶ embed ─▶ vector store
-        └─ image channel ▶ embed tiles  ─▶ multimodal store
-                                   │
-                              retriever ─▶ LLM/VLM ─▶ answer + citation(file,page,bbox)
+DWG / DXF / SVG / STEP / KiCad / Gerber / Drill / STL / 3MF / OBJ / G-code
+  -> [aileron-cad]
+       -> labels/*.json   (exact text + pixel bbox + page + layer)
+       -> json/*.json     (IndexDoc: attributes, geometry_3d, pcb, print_3d)
+       -> tiles/*.png     (readable ~1500 px crops + tiles.json)
+       -> img/*.png       (full-page previews; sibling .svg with --svg)
+        |
+        +-> text channel:   chunk labels + index structured JSON -> vector / full-text store
+        +-> image channel:  embed tiles with per-tile labels     -> multimodal store
+                                   |
+                              retriever -> LLM/VLM -> answer + citation(file, page, bbox)
 ```
 
-## Text channel (no OCR)
+## Text and structured channel (no OCR)
 
-Each `labels/*.json` entry is an exact string with `page`, `layer`, pixel
-`x,y,w,h`, and `color`. Build chunks and keep geometry as metadata:
+- **Label chunks (`labels/*.json`):** cluster strings on the same `layer` whose pixel boxes are spatially close using `scripts/labels_to_chunks.py`. Store `{file, page, layer, bbox:[x,y,w,h], n_labels}` as metadata for filtering and citations.
+- **Structured metadata (`json/*.json`):** index domain objects directly as filterable records:
+  - **DWG / DXF:** `attributes` (title-block tag/value pairs), `layers`, `blocks`, `layouts`, `histogram`.
+  - **STEP:** `geometry_3d.parts`, `assembly_nodes` (instance counts and parent/child hierarchy), `bbox_mm`, `volume_cm3`, `surface_area_cm2`.
+  - **PCB / Gerber / Drill:** `pcb.bom`, `pcb.footprints` (reference, value, footprint, coordinates), `pcb.nets`, `pcb.board_width_mm`/`board_height_mm`, `pcb.drill_tools`.
+  - **STL / 3MF / OBJ / G-code:** `print_3d.bbox_mm`, `volume_cm3`, `watertight`, `manifold`, `overhang_pct`, `object_names`, `slicer`, `layer_count`, `filament_used_mm`, `estimated_print_time_s`, `nozzle_temp_c`, `bed_temp_c`.
 
-- **Chunk** by label cluster — group labels on the same `layer` whose boxes are
-  spatially close (they usually form one annotation). One chunk = the joined
-  text of a cluster. `scripts/labels_to_chunks.py` does this.
-- **Metadata** per chunk: `{file, page, layer, bbox:[x,y,w,h], tile?}`. Use it
-  for filtering (by layer/sheet) and for grounded citations ("sheet *Sheet1*,
-  near (x,y)").
-- **Structured fields**: also index `json/*.json` `attributes` (title-block
-  tag/value pairs, e.g. areas, IDs), `layers`, and `blocks` as document-level
-  metadata or as their own retrievable records.
+## Visual channel (multimodal)
 
-## Image channel (multimodal)
-
-- Embed `tiles/*.png` (~1500 px crops) with an image embedding model; tiles are
-  small enough that a VLM can read the text in them.
-- Each tile's `tiles.json` already lists the labels inside it — attach that text
-  to the tile's vector as caption/metadata, or pass both image and text to the
-  VLM at answer time. This pairs visual context with exact strings.
-
-## Why this fits RAG
-
-- **Lossless**: text is read from the DWG, not OCR'd — no recognition errors.
-- **Grounded**: every string has a page + pixel box for precise citations.
-- **Multimodal**: text and readable image tiles for the same region.
-- **Deterministic & offline**: same input → same output; no network/CAD engine.
+- Embed `tiles/*.png` (~1500 px crops) for visual queries over dense drawings, schematics, and PCB layouts where full-sheet downscaling makes text unreadable.
+- Attach each tile's `labels` array from `tiles.json` as caption text or pass both the tile PNG and its exact label list to a VLM.
+- For 3D parts (STEP, STL, 3MF, OBJ) and toolpaths (G-code), pair the `p00` multi-view and `p01` isometric previews with `geometry_3d` / `print_3d` JSON so the VLM does not guess dimensions or part counts from pixels.
 
 ## Chunking helper
 
@@ -54,13 +40,10 @@ python3 scripts/labels_to_chunks.py out/labels --out chunks.jsonl \
   [--max-gap PX] [--min-chars N]
 ```
 
-Reads every `labels/*.json` (a dir or a single file), clusters labels per page
-and layer by spatial proximity, and writes JSONL chunks:
+Reads `labels/*.json` (directory or single file), clusters labels per page and layer by spatial proximity, and emits JSONL:
 
 ```json
-{"text": "valve DN100 ...", "metadata": {"file": "f00-p01.json", "page": "Sheet1",
- "layer": "pipes", "bbox": [120.0, 880.0, 540.0, 22.0], "n_labels": 3}}
+{"text": "valve DN100 ...", "metadata": {"file": "f00-p01.json", "page": "Sheet1", "layer": "pipes", "bbox": [120.0, 880.0, 540.0, 22.0], "n_labels": 3}}
 ```
 
-Embed `text`; store `metadata` for filtering and citation. Tune `--max-gap`
-(cluster distance) and `--min-chars` (drop trivial chunks) to your drawings.
+Tune `--max-gap` (defaults to ~2x median label height) and `--min-chars` (default `2`) for the target drawing scale.

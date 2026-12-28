@@ -269,3 +269,144 @@ fn validate_plane_and_normalize_units_per_file() {
     let model = fs::read_to_string(tmp.path().join("cadquery/f01.py")).unwrap();
     assert!(model.contains("makeCircle(25.4, (0.0, 0.0, 0.0))"));
 }
+
+fn drawing(path: &Path, blocks: &str, entities: &str) {
+    let data = format!(
+        "0 SECTION 2 BLOCKS {blocks} 0 ENDSEC 0 SECTION 2 ENTITIES {entities} 0 ENDSEC 0 EOF"
+    );
+    fs::write(path, data.replace(' ', "\n") + "\n").unwrap();
+}
+
+/* REQ-CLI-050: nested arrays use the base point, unscaled spacing and effective layer. */
+#[test]
+fn nested_insert_preserves_placement_and_layers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("array.dxf");
+    drawing(&path,
+        "0 BLOCK 2 B 10 1 20 2 0 LINE 8 0 10 1 20 2 11 3 21 3 0 CIRCLE 8 Drill 10 1 20 2 40 1 0 ENDBLK \
+         0 BLOCK 2 A 10 0 20 0 0 INSERT 8 0 2 B 10 3 20 4 41 -2 70 2 44 10 0 ENDBLK",
+        "0 INSERT 8 Cut 2 A 10 20 20 10 50 90");
+    check_ok(
+        cli(&path, tmp.path())
+            .args(["--cadquery", "--layer", "cut"])
+            .env("PATH", ""),
+    );
+    let code = fs::read_to_string(tmp.path().join("cadquery/f00.py")).unwrap();
+    assert!(
+        code.contains("makeLine((16.0, 13.0, 0.0), (15.0, 9.0, 0.0))"),
+        "{code}"
+    );
+    assert!(code.contains("makeLine((16.0, 23.0, 0.0), (15.0, 19.0, 0.0))"));
+    assert!(!code.contains("makeCircle("));
+    check_ok(cli(&path, tmp.path()).args(["--cadquery", "--layer", "Drill"]));
+    let code = fs::read_to_string(tmp.path().join("cadquery/f00.py")).unwrap();
+    assert_eq!(code.matches("makeCircle(").count(), 2);
+}
+
+/* REQ-CLI-051: a weighted quadratic quarter circle in a scaled block extrudes to a quarter ellipse. */
+#[test]
+#[ignore = "requires Python with CadQuery on PATH"]
+fn extrude_inserted_rational_spline() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("sector.dxf");
+    drawing(
+        &path,
+        "0 BLOCK 2 Sector 10 0 20 0 0 SPLINE 8 0 70 12 71 2 72 6 73 3 \
+         40 0 40 0 40 0 40 1 40 1 40 1 41 1 41 0.7071067811865476 41 1 \
+         10 10 20 0 30 0 10 10 20 10 30 0 10 0 20 10 30 0 \
+         0 LINE 8 0 10 0 20 10 11 0 21 0 0 LINE 8 0 10 0 20 0 11 10 21 0 0 ENDBLK",
+        "0 INSERT 8 Part 2 Sector 10 5 20 7 41 2",
+    );
+    check_ok(cli(&path, tmp.path()).args(["--cadquery", "--layer", "Part", "--extrude", "5"]));
+    let dir = tmp.path().join("cadquery");
+    assert!(fs::read_to_string(dir.join("f00.py"))
+        .unwrap()
+        .contains("0.7071067811865476"));
+    let stl = index_to_json(&dir.join("f00.stl"))
+        .unwrap()
+        .print_3d
+        .unwrap();
+    assert!((stl.volume_cm3.unwrap() - std::f64::consts::PI / 4.).abs() < 0.002);
+    assert!(index_to_json(&dir.join("f00.step"))
+        .unwrap()
+        .geometry_3d
+        .is_some());
+}
+
+/* REQ-CLI-052: reject cycles, invalid knot sequences and splines outside the sketch plane. */
+#[test]
+fn reject_incomplete_or_recursive_profiles() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("bad.dxf");
+    for (blocks, entities, message) in [
+        (
+            "0 BLOCK 2 A 10 0 20 0 0 INSERT 2 A 10 0 20 0 0 ENDBLK",
+            "0 INSERT 2 A 10 0 20 0",
+            "recursive",
+        ),
+        (
+            "",
+            "0 SPLINE 71 1 40 0 40 1 40 0 40 1 10 0 20 0 10 1 20 1",
+            "knots",
+        ),
+        (
+            "",
+            "0 SPLINE 71 1 40 0 40 0 40 1 40 1 10 0 20 0 10 1 20 1 30 2",
+            "single plane",
+        ),
+    ] {
+        drawing(&path, blocks, entities);
+        let run = cli(&path, tmp.path()).arg("--cadquery").output().unwrap();
+        let error = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success() && error.contains(message), "{error}");
+        assert!(!tmp.path().join("cadquery/f00.py").exists());
+    }
+}
+
+/* REQ-CLI-053: a single closed marker adds no edge, and an array preserves straight DXF vertices. */
+#[test]
+fn repeat_straight_block_paths_but_never_drop_bulges() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("paths.dxf");
+    for (bulge, success) in [("0", true), ("1", false)] {
+        drawing(&path,&format!("0 BLOCK 2 B 10 0 20 0 0 POLYLINE 8 0 70 0 0 VERTEX 10 1 20 1 42 {bulge} 0 VERTEX 10 2 20 2 0 SEQEND 0 ENDBLK"),
+            "0 INSERT 2 B 10 0 20 0 71 3 45 4 0 LWPOLYLINE 90 1 70 1 10 1 20 1");
+        let run = cli(&path, tmp.path()).arg("--cadquery").output().unwrap();
+        assert_eq!(
+            run.status.success(),
+            success,
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        if success {
+            let code = fs::read_to_string(tmp.path().join("cadquery/f00.py")).unwrap();
+            assert_eq!(code.matches("makeLine(").count(), 3);
+            assert!(code.contains("makeLine((1.0, 9.0, 0.0), (2.0, 10.0, 0.0))"));
+        }
+    }
+}
+
+/* REQ-CLI-054: a periodic cubic can cross itself even when the kernel accepts the solid. */
+#[test]
+#[ignore = "requires Python with CadQuery on PATH"]
+fn reject_crossing_periodic_spline_before_writing_solids() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("cross.dxf");
+    drawing(
+        &path,
+        "",
+        "0 SPLINE 70 3 71 3 40 0 40 1 40 2 40 3 40 4 10 0 20 0 10 10 20 10 10 0 20 10 10 10 20 0",
+    );
+    let run = cli(&path, tmp.path())
+        .args(["--cadquery", "--extrude", "5"])
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        !run.status.success() && error.contains("self-intersecting spline"),
+        "{error}"
+    );
+    let dir = tmp.path().join("cadquery");
+    assert!(dir.join("f00.py").is_file());
+    assert!(!dir.join("f00.step").exists() && !dir.join("f00.stl").exists());
+}

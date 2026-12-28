@@ -10,6 +10,10 @@ use acadrust::types::Vector3;
 use acadrust::CadDocument;
 
 use crate::{format_of, read_document, CadFormat};
+mod blocks;
+mod origins;
+mod spline;
+use blocks::Placement;
 
 pub(super) struct Options {
     pub layers: Vec<String>,
@@ -72,6 +76,10 @@ fn edges(entity: &EntityType) -> Result<Vec<Edge>, &'static str> {
             )])
         }
         LwPolyline(p) if p.normal == Vector3::UNIT_Z && p.thickness == 0.0 => {
+            // Some CAD exporters close a spline loop with a point marker.
+            if p.is_closed && p.vertices.len() == 1 && p.vertices[0].bulge == 0. {
+                return Ok(Vec::new());
+            }
             let vertices: Vec<_> = p
                 .vertices
                 .iter()
@@ -159,25 +167,111 @@ fn edge_code(edge: Edge, scale: f64, elevation: f64) -> Result<String, &'static 
     }
 }
 
-fn script(doc: &CadDocument, options: &Options) -> Result<String, String> {
-    let model = doc
-        .block_records
-        .get("*Model_Space")
-        .ok_or("missing model space")?;
+fn placed_curve(call: String, at: Placement, scale: f64) -> Result<String, &'static str> {
+    let m = at.xy;
+    if m.a == 1. && m.d == 1. && m.b == 0. && m.c == 0. && m.e == 0. && m.f == 0. {
+        return Ok(call);
+    }
+    let x = m.e * scale;
+    let y = m.f * scale;
+    if !x.is_finite() || !y.is_finite() {
+        return Err("non-finite translation");
+    }
+    Ok(format!("{call}.transformGeometry(cq.Matrix([[{:?}, {:?}, 0, {x:?}], [{:?}, {:?}, 0, {y:?}], [0, 0, 1, 0]]))",m.a,m.c,m.b,m.d))
+}
+
+fn placed_edge(
+    edge: Edge,
+    at: Placement,
+    scale: f64,
+    elevation: &mut Option<f64>,
+) -> Result<String, &'static str> {
+    let z = *elevation.get_or_insert(at.z(match edge {
+        Edge::Line(p, _) | Edge::Arc(p, _, _) | Edge::Circle(p, _) => p.z,
+    }));
+    let m = at.xy;
+    let uniform = (m.a == m.d && m.b == -m.c) || (m.a == -m.d && m.b == m.c);
+    // Three transformed points describe the wrong circle under a stretch.
+    let transform_curve = !uniform && !matches!(edge, Edge::Line(..));
+    let point = |p: Vector3| {
+        if transform_curve {
+            Vector3::new(p.x, p.y, at.z(p.z))
+        } else {
+            at.point(p)
+        }
+    };
+    let placed = match edge {
+        Edge::Line(a, b) => Edge::Line(point(a), point(b)),
+        Edge::Arc(a, m, b) => Edge::Arc(point(a), point(m), point(b)),
+        Edge::Circle(c, r) => Edge::Circle(point(c), if uniform { r * m.a.hypot(m.b) } else { r }),
+    };
+    let call = format!("cq.Edge.{}", edge_code(placed, scale, z)?);
+    if transform_curve {
+        placed_curve(call, at, scale)
+    } else {
+        Ok(call)
+    }
+}
+
+fn calls(
+    entity: &EntityType,
+    at: Placement,
+    scale: f64,
+    elevation: &mut Option<f64>,
+) -> Result<Vec<String>, &'static str> {
+    match entity {
+        EntityType::Spline(s) => Ok(vec![spline::code(s, at, scale, elevation)?]),
+        EntityType::Ellipse(e)
+            if e.normal.x == 0. && e.normal.y == 0. && e.normal.z != 0. && e.major_axis.z == 0. =>
+        {
+            let z = at.z(e.center.z);
+            if *elevation.get_or_insert(z) != z {
+                return Err("profile must lie in a single plane parallel to XY");
+            }
+            let axis = e.major_axis;
+            let a = axis.x.hypot(axis.y) * scale;
+            let b = a * e.minor_axis_ratio;
+            let center = (e.center.x * scale, e.center.y * scale, z * scale);
+            let start = e.start_parameter.to_degrees();
+            let end = e.end_parameter.to_degrees();
+            if a <= 0.
+                || b <= 0.
+                || start == end
+                || ![a, b, center.0, center.1, center.2, start, end]
+                    .iter()
+                    .all(|v| v.is_finite())
+            {
+                return Err("invalid ellipse");
+            }
+            let dir = (axis.x, axis.y, 0.);
+            let normal = e.normal.z.signum();
+            let call = format!(
+                "cq.Edge.makeEllipse({a:?}, {b:?}, {center:?}, dir=(0, 0, {normal:?}), xdir={dir:?}, angle1={start:?}, angle2={end:?})"
+            );
+            Ok(vec![placed_curve(call, at, scale)?])
+        }
+        _ => edges(entity)?
+            .into_iter()
+            .map(|edge| placed_edge(edge, at, scale, elevation))
+            .collect(),
+    }
+}
+
+fn script(
+    doc: &CadDocument,
+    options: &Options,
+    origins: &origins::Origins,
+) -> Result<String, String> {
     let scale = mm_per_unit(doc.header.insertion_units)?;
     let selected: BTreeSet<_> = options.layers.iter().map(|s| s.to_lowercase()).collect();
     let mut missing = selected.clone();
     let mut code = String::new();
     let mut elevation = None;
     let mut previous_layer = None;
-    for handle in &model.entity_handles {
-        let entity = doc
-            .get_entity(*handle)
-            .ok_or("unresolved model-space entity")?;
-        let layer = &entity.common().layer;
+    blocks::visit(doc, origins, |entity, layer, at| {
         let key = layer.to_lowercase();
         if !selected.is_empty() && !selected.contains(&key) {
-            continue;
+            return Ok(());
         }
         let error = |why: &str| {
             format!(
@@ -185,20 +279,17 @@ fn script(doc: &CadDocument, options: &Options) -> Result<String, String> {
                 entity.as_entity().entity_type()
             )
         };
-        for edge in edges(entity).map_err(error)? {
-            let z = elevation.get_or_insert(match edge {
-                Edge::Line(p, _) | Edge::Arc(p, _, _) | Edge::Circle(p, _) => p.z,
-            });
-            let call = edge_code(edge, scale, *z).map_err(error)?;
+        for call in calls(entity, at, scale, &mut elevation).map_err(error)? {
             if previous_layer != Some(layer) {
                 // Escape newlines and controls even in comments. Only numbers enter expressions.
                 code.push_str(&format!("        # Layer {layer:?}\n"));
                 previous_layer = Some(layer);
             }
-            code.push_str(&format!("        cq.Edge.{call},\n"));
+            code.push_str(&format!("        {call},\n"));
             missing.remove(&key);
         }
-    }
+        Ok(())
+    })?;
     if !missing.is_empty() {
         return Err(format!(
             "no profile edges on requested layer(s) {missing:?}"
@@ -216,14 +307,16 @@ fn script(doc: &CadDocument, options: &Options) -> Result<String, String> {
 }
 
 fn export(input: &Path, path: &Path, options: &Options) -> Result<(), String> {
-    let doc = read_document(input, format_of(input))?;
+    let format = format_of(input);
+    let mut doc = read_document(input, format)?;
     if doc.header.insertion_units == 0 {
         eprintln!(
             "{}: unitless drawing, assuming 1 unit = 1 mm",
             input.display()
         );
     }
-    let source = script(&doc, options)?;
+    let origins = origins::read(input, format, &mut doc)?;
+    let source = script(&doc, options, &origins)?;
     fs::write(path, source).map_err(|e| format!("write {}: {e}", path.display()))?;
     eprintln!("{} -> {}", input.display(), path.display());
     if options.height_mm.is_some() {
@@ -328,13 +421,16 @@ mod tests {
             layers: vec![],
             height_mm: None,
         };
-        let code = script(&doc, &options).unwrap();
+        let origins = origins::Origins::new();
+        let code = script(&doc, &options, &origins).unwrap();
         assert!(code.contains("# Layer \"edge\\nraise RuntimeError()\""));
         assert!(!code.contains("\nraise RuntimeError()"));
         let mut circle = Circle::from_coords(3., 1., 0., 1.);
         circle.normal = Vector3::new(0., 1., 0.);
         doc.add_entity(EntityType::Circle(circle)).unwrap();
-        assert!(script(&doc, &options).unwrap_err().contains("unsupported"));
+        assert!(script(&doc, &options, &origins)
+            .unwrap_err()
+            .contains("unsupported"));
         assert!(edge_code(Edge::Line(Vector3::ZERO, Vector3::ZERO), 1., 0.).is_err());
         assert!(edge_code(Edge::Circle(Vector3::ZERO, f64::INFINITY), 1., 0.).is_err());
         assert!(mm_per_unit(-1).is_err());

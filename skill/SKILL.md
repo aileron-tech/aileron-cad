@@ -1,6 +1,6 @@
 ---
 name: aileron-cad
-description: Export editable CadQuery profiles from DWG or DXF and extrude them to STEP and STL. Render and index drawings, STEP assemblies, KiCad, Gerber, Excellon, STL, 3MF, OBJ and G-code for search, previews and vision models.
+description: Build editable CadQuery models directly from DWG or DXF layers, blocks and splines. Extrude closed profiles to STEP and STL. Render and index drawings, STEP assemblies, KiCad, Gerber, Excellon, STL, 3MF, OBJ and G-code.
 ---
 
 # aileron-cad
@@ -16,17 +16,21 @@ By default the CLI writes page PNGs, optional vector SVGs (`--svg`), optional ti
 
 ## Editable CAD models
 
-For an editable DWG or DXF profile, use `--cadquery`. Select actual drawing
-layers with repeated `--layer` flags. Add `--extrude` when the user requests
-a solid and specifies its height in mm. Otherwise export the sketch alone.
+Pass the original DWG or DXF to `--cadquery`. It reads nested block inserts
+and splines directly. Select drawing layers with repeated `--layer` flags.
+Use the insert's layer for block geometry on layer 0. Keep named child
+layers separate. Export the sketch alone unless the user requests a solid
+and supplies a height in mm.
 
 ```sh
-aileron-cad plate.dxf --cadquery --layer Outline --layer Bores --extrude 5 --out part
+aileron-cad drawing.dwg --cadquery --layer Outline --layer Bores --out sketch
+aileron-cad plate.dxf --cadquery --extrude 5 --out part
 ```
 
-Check the exit status and the files under `part/cadquery/`. The script needs
-no source drawing. Extrusion requires CadQuery in the active Python environment.
-Report unitless input and open contours. See [the CLI reference](references/cli.md).
+Use a fresh output directory. Check the exit status and `cadquery/f00.py`.
+With `--extrude`, verify both `f00.step` and `f00.stl`. Report unit assumptions,
+open wires or intersections. The script remains editable after an extrusion
+failure. See [profile selection and verification](references/cli.md#cadquery-mode).
 
 ## Get the tool
 

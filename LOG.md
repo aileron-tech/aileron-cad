@@ -214,3 +214,20 @@ profile with an open guide line. The drawing had no units, so the example used
 one millimetre per unit. At 5 mm height, OpenCascade read back one valid
 solid with one closed shell and the STL reader found a watertight mesh.
 The Rust STEP reader flagged its own triangulated mesh as open.
+
+## 2026-12-28 - Native blocks and splines in CadQuery
+
+The exporter now places nested block instances and arrays from the source
+drawing. It recovers block origins and R2013+ fit points omitted by the
+document reader. Control-point splines keep their degree, knots and weights.
+Fit-only curves use interpolation. A self-intersecting spline stops extrusion
+before either solid file is written. The skill includes public examples.
+
+Fifteen CadQuery tests and two CLI checks passed. The release binary read
+14 original DWG and DXF files. LibreDWG Spline drawings from 2000 through
+2018 agreed at 101 samples. Dynblocks DWG and DXF matched on FURNITURE
+and DOOR_0.09. The mixed CAR layer failed on a degenerate DWG segment and
+an unsupported DXF SOLID. The unitless OpenSCAD insert-base-point and
+CadQuery genshi examples used 1 mm per unit. Their 5 mm extrusions produced
+valid STEP solids and watertight STL meshes. The CadQuery rational_spline
+example crossed itself and produced only a script.

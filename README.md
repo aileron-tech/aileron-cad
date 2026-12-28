@@ -82,12 +82,15 @@ image can generate the script. Run extrusion in an environment with CadQuery.
 - Use the layer names from your drawing. Repeat `--layer` to combine layers
   into one profile, including holes. Omit it to use all model-space layers.
   Selection ignores case. Each requested layer must contribute edges.
-- Supported curves are lines, circles, arcs, lightweight polylines and
-  planar Polyline2D entities with straight or bulged segments. The exporter
-  reads centre lines in one XY plane, ignores annotations and excludes paper
-  space. Explode block references and convert splines or legacy DXF polylines
-  to supported entities before export. Unsupported geometry on a selected
-  layer stops that file.
+- Pass the original drawing directly. Nested INSERTs and arrays expand into
+  editable edges with their base points, scales, rotations and reflections
+  applied. Layer 0 inherits the insert layer. Named child layers keep their
+  names. Each instance can be edited independently.
+- Use lines, circles, arcs, ellipses, lightweight polylines, Polyline2D and
+  splines in one XY plane. B-splines retain their poles, knots and weights.
+  Fit-only curves use interpolation. Annotations and paper space are excluded.
+  External references, tilted blocks and unsupported profile geometry can
+  stop the export. See the [public examples](skill/references/cli.md#check-a-model).
 - Lengths use [drawing units](https://help.autodesk.com/view/ARCHDESK/2027/ENU/?guid=GUID-A58A87BB-482B-4042-A00A-EEF55A2B4FD8)
   (`$INSUNITS` codes 1 through 14). Unitless drawings use 1 mm per unit with
   a warning. Extrusion uses a positive height in mm along +Z. Endpoints
@@ -227,7 +230,7 @@ report.rs writes report.html.
 |--------|----------------|
 | `lib.rs` | Format enum (`CadFormat`), content-first `detect_format`, crash-isolated dispatch (`catch_unwind`), `write_raster_page`, `index_to_json` |
 | `cli.rs` | Argument parsing, directory recursion, companion dispatch, batch orchestration |
-| `cli/cadquery.rs`, `cli/cadquery_model.py` | Select model-space curves, generate the script and optionally run CadQuery. |
+| `cli/cadquery.rs`, `cli/cadquery/`, `cli/cadquery_model.py` | Resolve block placements, select model-space curves, generate the script and optionally run CadQuery. |
 | `plugin.rs` | Companion binary resolution and process handoff (`--mcp`, `--apify`) |
 | `model.rs` | Pure 2D domain types (`P`, `Aff`, `Rgb`, `Prim`, `Bounds`, `Page`, `Overlay`) |
 | `color.rs` | AutoCAD ACI / ByLayer / ByBlock to RGB mapping |
@@ -277,7 +280,7 @@ Measured in-container on 11 real DWG 2018 (AC1032) files (0.4-46 MB; full number
 
 ## Known limitations
 
-- **DWG/DXF:** Hatch fills, Dimension geometry (text is still indexed), Leader/MultiLeader geometry, MLine, raster images, and 3D solids are counted in metadata but not drawn. Splines use fit points or control polygons. Lineweights render as ~1 px hairlines. Per-viewport UCS and layer freeze are not applied. SHX fonts are substituted with the configured TrueType font.
+- **DWG/DXF:** Hatch fills, Dimension geometry (text is still indexed), Leader/MultiLeader geometry, MLine, raster images, and 3D solids are counted in metadata but not drawn. Preview rendering uses fit points or control polygons for splines. Lineweights render as ~1 px hairlines. Per-viewport UCS and layer freeze are not applied. SHX fonts are substituted with the configured TrueType font.
 - **STEP:** Tessellates planar, cylindrical, conical, spherical, toroidal, and B-spline/NURBS faces; exotic procedural surfaces degrade cleanly without crashing.
 - **G-code SVG:** Large toolpath exports downsample SVG segments (capped at 40,000 segments) so exported SVG files stay compact while PNG rasters draw all moves.
 

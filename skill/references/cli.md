@@ -25,7 +25,7 @@ Format detection checks the leading bytes of each file first (`detect_format`) a
 `--cadquery` selects DWG and DXF model space. This mode skips rendering,
 fonts, page files, indexing and the report. Repeat `--layer NAME` to combine
 layers, or omit it for all layers. Each named layer must contribute curves.
-Use planar lines, arcs, circles, ellipses, lightweight polylines, Polyline2D
+Use lines, arcs, circles, ellipses, lightweight polylines, Polyline2D
 and SPLINE curves. Annotations and paper space do not contribute edges.
 
 Pass embedded blocks as drawn. Each INSERT contributes placed edges. The
@@ -33,15 +33,34 @@ exporter applies the base point, rotation, scale, reflection and array spacing
 through nested inserts. Layer 0 inherits the containing insert layer. Other
 layers keep their names. Select the child layer when a block appears empty.
 The script contains the placed geometry of each instance. Editing an edge
-changes that instance only. External references and tilted inserts are unsupported.
+changes that instance only. Tilted inserts retain their orientation.
+External references require the referenced file.
 
 For splines, edit the poles, knots and weights in `bspline(...)`. Fit-only
-curves use interpolation through their points. Keep all edges on one XY plane.
+curves use interpolation through their points. Legacy spline-fit polylines use
+the stored fit vertices and exclude the control frame.
 The generated script runs independently of the drawing with CadQuery installed.
+
+For measurement use `visible_edges`, `hidden_edges` and `length_mm(edges)`.
+Each sketch edge has its own wire to keep coincident views separate.
+Hidden edges include invisible entities, off or frozen layers and HIDDEN
+or DASHED linetypes (including 2 and X2 variants). BYLAYER uses the
+effective layer and BYBLOCK uses the insert style. A continuous override
+on an enabled layer remains visible. This reads drawing styles. It does
+not infer occlusion from a camera position.
+
+For 3DSOLID, the script embeds supported binary ACIS records and builds
+line, ellipse and spline edges. Mesh edges describe the control mesh.
+Length totals count instances and overlapping edges separately. Check
+the CLI's skipped entities and the script's ACIS diagnostics. Hatch fills
+and zero-length segments do not add length. Report missing geometry
+before relying on totals. Use STEP input when a solid volume is required.
 
 `--extrude MM` runs the generated script with the active `python3` (`python`
 on Windows) and CadQuery. Use a positive height in millimetres and closed
-contours. Joining uses a 0.001 mm tolerance. The CLI assumes one millimetre
+contours in one plane parallel to XY. Without layer selection the script
+excludes hidden edges. Explicit layer selection includes all edges on those
+layers. Joining uses a 0.001 mm tolerance. The CLI assumes one millimetre
 per unit for unitless input and warns on stderr. A failure returns a nonzero
 exit code after the batch. The script remains if extrusion fails.
 
@@ -66,6 +85,9 @@ For a reproducible check, use these unmodified public files.
 
 | Input | Options | Expected result |
 |---|---|---|
+| [Shapeoko DW660](https://github.com/shapeoko/shapeoko/blob/bcdde5dd5a7a217cc97dfb74a5968d31b922b7fa/upgrades/dw660_mount/DW660_Mount.dxf) | `--cadquery --extrude 5` | 34 visible edges, 8 hidden edges, 12853.037 cubic mm |
+| [C-Beam plate](https://github.com/isankadal/cbeam-gantry-makita-router/blob/27c2551eee44360e6e23c56cb671399e515bdc43/cad/gantry_plate.dxf) | `--cadquery` | 4 lines and 49 circles despite multiline COMMENT records |
+| [Gearbox assembly](https://github.com/Harjas21K/Transmission-Gearbox-Assembly/blob/15a4da7f211390f1e7bb1016ef38ce8a54c825e9/Gearbox%20assembly.dwg) | `--cadquery` | 11239 spatial edges including ACIS curves |
 | [LibreDWG Dynblocks.dwg](https://github.com/LibreDWG/libredwg/blob/8c2279522dc09e5c419714f4eb095cbe9ed8ba72/test/test-data/2018/Dynblocks.dwg) and [DXF](https://github.com/LibreDWG/libredwg/blob/8c2279522dc09e5c419714f4eb095cbe9ed8ba72/test/test-data/2018/Dynblocks.dxf) | `--cadquery --layer FURNITURE` | 165 edges in each sketch |
 | [LibreDWG Spline.dwg](https://github.com/LibreDWG/libredwg/blob/8c2279522dc09e5c419714f4eb095cbe9ed8ba72/test/test-data/2018/Spline.dwg) | `--cadquery` | One open B-spline |
 | [OpenSCAD insert-base-point.dxf](https://github.com/openscad/openscad/blob/bf883321d7816efa8de81831e629329fa92c0e39/tests/data/dxf/insert-base-point.dxf) | `--cadquery --extrude 5` | Three solids, 180 cubic mm in total |

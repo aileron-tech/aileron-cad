@@ -231,3 +231,25 @@ an unsupported DXF SOLID. The unitless OpenSCAD insert-base-point and
 CadQuery genshi examples used 1 mm per unit. Their 5 mm extrusions produced
 valid STEP solids and watertight STL meshes. The CadQuery rational_spline
 example crossed itself and produced only a script.
+
+## 2026-12-28 - Measure spatial drawings and separate hidden geometry
+
+CadQuery sketches retain different elevations, tilted inserts, mesh edges,
+stored fit vertices of legacy polylines and supported ACIS wireframes.
+Modern DWG bodies use their AcDs handles and paged payloads. DXF reads
+ASM_Data and uses the signed layer color to detect off layers. Nonstandard
+multiline COMMENT records can be skipped on a failed ASCII DXF read.
+The CLI reports zero-length segments and skipped entity types.
+
+Hidden and visible edges have separate measurements. Default extrusion
+uses visible curves. Explicit layer selection includes hidden edges.
+REQ-CLI-047 and REQ-CLI-049 now enforce planar input on extrusion.
+REQ-CLI-055 checks that the same spatial data can be measured in a sketch.
+
+The release CLI built 18 all-layer sketches from 7 DWG and 11 DXF files.
+CadQuery validated 450176 edges, including 4976 hidden edges. Independent
+DXF checks matched 7451 native edges across ten drawings. Six 5 mm profiles
+produced valid STEP solids and watertight, manifold STL meshes. On DW660
+the eight hidden lines no longer open the profile. The 34 visible edges
+produced 12853.037 cubic mm. The office A-WALL layer built separately.
+The 21 CadQuery tests and 15 related regression tests passed.

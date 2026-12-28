@@ -257,7 +257,7 @@ fn validate_plane_and_normalize_units_per_file() {
         .write_to_file(tmp.path().join("a.dxf"))
         .unwrap();
     let run = cli(tmp.path(), tmp.path())
-        .arg("--cadquery")
+        .args(["--cadquery", "--extrude", "5"])
         .output()
         .unwrap();
     let err = String::from_utf8_lossy(&run.stderr);
@@ -409,4 +409,95 @@ fn reject_crossing_periodic_spline_before_writing_solids() {
     let dir = tmp.path().join("cadquery");
     assert!(dir.join("f00.py").is_file());
     assert!(!dir.join("f00.step").exists() && !dir.join("f00.stl").exists());
+}
+
+/* REQ-CLI-055: spatial sketches retain Z, tilted OCS and ignore zero length segments. */
+#[test]
+#[ignore = "requires CadQuery"]
+fn spatial_sketch_keeps_real_coordinates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("space.dxf");
+    drawing(&path, "", "0 LINE 10 0 20 0 11 0 21 0 0 LINE 10 0 20 0 11 3 21 0 31 4 0 CIRCLE 10 1 20 2 30 3 40 1 210 0 220 1 230 0");
+    check_ok(cli(&path, tmp.path()).arg("--cadquery"));
+    check_ok(Command::new("python3").current_dir(tmp.path()).args(["-c", "import runpy,math; m=runpy.run_path('cadquery/f00.py'); e=m['result'].edges().vals(); assert len(e)==2 and abs(sum(x.Length() for x in e)-5-2*math.pi)<1e-6; assert any(abs(x.Center().y-3)<1e-6 for x in e)"]));
+}
+
+/* REQ-CLI-056: ByBlock hidden lines are measurable but cannot cut the default profile. */
+#[test]
+#[ignore = "requires CadQuery"]
+fn hidden_edges_remain_editable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("hidden.dxf");
+    drawing(
+        &path,
+        "0 BLOCK 2 A 10 0 20 0 0 LINE 8 0 6 BYBLOCK 10 0 20 0 11 7 21 0 0 ENDBLK",
+        "0 INSERT 8 Guide 6 HIDDEN2 2 A 10 0 20 0 0 CIRCLE 8 Cut 10 0 20 0 40 10",
+    );
+    check_ok(cli(&path, tmp.path()).args(["--cadquery", "--extrude", "5"]));
+    check_ok(Command::new("python3").current_dir(tmp.path()).args(["-c", "import runpy,math; m=runpy.run_path('cadquery/f00.py'); assert len(m['build'](None).edges().vals())==2; assert abs(m['result'].val().Volume()-500*math.pi)<1e-6; assert len(m['hidden_edges'])==1"]));
+    let run = cli(&path, tmp.path())
+        .args(["--cadquery", "--layer", "Guide", "--extrude", "5"])
+        .output()
+        .unwrap();
+    assert!(!run.status.success() && String::from_utf8_lossy(&run.stderr).contains("open profile"));
+}
+
+/* REQ-CLI-057: recover multiline COMMENT records without consuming adjacent geometry. */
+#[test]
+fn multiline_comment_between_entities() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("comment.dxf");
+    fs::write(&path,"0\nSECTION\n2\nENTITIES\n0\nCIRCLE\n10\n0\n20\n0\n40\n2\n\n0\nCOMMENT\n1\nplate\nraw text\nsecond line\n\n0\nLINE\n10\n1\n20\n0\n11\n2\n21\n0\n0\nENDSEC\n0\nEOF\n").unwrap();
+    check_ok(cli(&path, tmp.path()).arg("--cadquery"));
+    let code = fs::read_to_string(tmp.path().join("cadquery/f00.py")).unwrap();
+    assert!(code.contains("makeCircle(") && code.contains("makeLine("));
+}
+
+/* REQ-CLI-059: line overrides, visibility flags and layer state stay distinct. */
+#[test]
+#[ignore = "requires CadQuery"]
+fn resolve_layer_and_entity_visibility() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("lines.dxf");
+    let mut doc = CadDocument::with_version(DxfVersion::AC1032);
+    for name in ["Dashed", "Frozen", "Off"] {
+        let mut layer = Layer::new(name);
+        layer.handle = doc.allocate_handle();
+        match name {
+            "Dashed" => layer.line_type = "DASHED".into(),
+            "Frozen" => layer.flags.frozen = true,
+            _ => layer.turn_off(),
+        }
+        doc.layers.add(layer).unwrap();
+    }
+    for (i, (layer, kind, invisible)) in [
+        ("Dashed", "ByLayer", false),
+        ("Frozen", "Continuous", false),
+        ("Off", "Continuous", false),
+        ("0", "Continuous", true),
+        ("0", "HIDDENX2", false),
+        ("Dashed", "Continuous", false),
+        ("0", "DASHDOT", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut line = Line::from_coords(0., 0., 0., (i + 1) as f64, 0., 0.);
+        line.common.layer = layer.into();
+        line.common.linetype = kind.into();
+        line.common.invisible = invisible;
+        doc.add_entity(EntityType::Line(line)).unwrap();
+    }
+    DxfWriter::new(&doc).write_to_file(&path).unwrap();
+    check_ok(cli(&path, tmp.path()).arg("--cadquery"));
+    check_ok(Command::new("python3").current_dir(tmp.path()).args([
+        "-c",
+        r#"
+import runpy
+m = runpy.run_path("cadquery/f00.py")
+hidden = [e.Length() for e in m["hidden_edges"]]
+assert hidden == [1,2,3,4,5], hidden
+assert [e.Length() for e in m["visible_edges"]] == [6,7]
+"#,
+    ]));
 }

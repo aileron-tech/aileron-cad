@@ -1,6 +1,6 @@
 //! Generate editable CadQuery edges directly from native model space.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -12,6 +12,7 @@ use acadrust::CadDocument;
 use crate::{format_of, read_document, CadFormat};
 mod blocks;
 mod origins;
+mod solid;
 mod spline;
 use blocks::Placement;
 
@@ -61,10 +62,8 @@ fn edges(entity: &EntityType) -> Result<Vec<Edge>, &'static str> {
     let planar_flags = PolylineFlags::CLOSED.bits() | PolylineFlags::LINETYPE_CONTINUOUS.bits();
     match entity {
         Line(l) if l.thickness == 0.0 => Ok(vec![Edge::Line(l.start, l.end)]),
-        Circle(c) if c.normal == Vector3::UNIT_Z && c.thickness == 0.0 => {
-            Ok(vec![Edge::Circle(c.center, c.radius)])
-        }
-        Arc(a) if a.normal == Vector3::UNIT_Z && a.thickness == 0.0 => {
+        Circle(c) if c.thickness == 0.0 => Ok(vec![Edge::Circle(c.center, c.radius)]),
+        Arc(a) if a.thickness == 0.0 => {
             if a.radius <= 0.0 || a.sweep_angle() <= 0.0 || a.sweep_angle() >= std::f64::consts::TAU
             {
                 return Err("invalid arc radius or sweep");
@@ -75,7 +74,7 @@ fn edges(entity: &EntityType) -> Result<Vec<Edge>, &'static str> {
                 a.end_point(),
             )])
         }
-        LwPolyline(p) if p.normal == Vector3::UNIT_Z && p.thickness == 0.0 => {
+        LwPolyline(p) if p.thickness == 0.0 => {
             // Some CAD exporters close a spline loop with a point marker.
             if p.is_closed && p.vertices.len() == 1 && p.vertices[0].bulge == 0. {
                 return Ok(Vec::new());
@@ -93,13 +92,19 @@ fn edges(entity: &EntityType) -> Result<Vec<Edge>, &'static str> {
             polyline(&vertices, p.is_closed)
         }
         Polyline2D(p)
-            if p.normal == Vector3::UNIT_Z
-                && p.thickness == 0.0
-                && p.flags.bits() & !planar_flags == 0 =>
+            if p.thickness == 0.0
+                && p.flags.bits() & !(planar_flags | PolylineFlags::SPLINE_FIT.bits()) == 0 =>
         {
+            // Legacy fitted paths store both the sampled path and its control frame.
+            let fitted = p.flags.bits() & PolylineFlags::SPLINE_FIT.bits() != 0;
             let vertices: Vec<_> = p
                 .vertices
                 .iter()
+                .filter(|v| {
+                    !fitted
+                        || v.flags.bits() & acadrust::entities::VertexFlags::SPLINE_VERTEX.bits()
+                            != 0
+                })
                 .map(|v| {
                     (
                         Vector3::new(v.location.x, v.location.y, p.elevation),
@@ -108,6 +113,26 @@ fn edges(entity: &EntityType) -> Result<Vec<Edge>, &'static str> {
                 })
                 .collect();
             polyline(&vertices, p.is_closed())
+        }
+        Polyline3D(p) if p.flags.to_bits() & !137 == 0 => {
+            let vertices: Vec<_> = p.vertices.iter().map(|v| (v.position, 0.)).collect();
+            polyline(&vertices, p.is_closed())
+        }
+        Mesh(mesh) => {
+            let pairs = mesh
+                .faces
+                .iter()
+                .flat_map(|f| f.edges())
+                .chain(mesh.edges.iter().map(|e| (e.start, e.end)));
+            let indices: BTreeSet<_> = pairs.map(|(i, j)| (i.min(j), i.max(j))).collect();
+            indices
+                .into_iter()
+                .map(|(i, j)| {
+                    let vertex =
+                        |k: usize| mesh.vertices.get(k).copied().ok_or("invalid mesh vertex");
+                    Ok(Edge::Line(vertex(i)?, vertex(j)?))
+                })
+                .collect()
         }
         Text(_)
         | MText(_)
@@ -141,13 +166,13 @@ fn mm_per_unit(units: i16) -> Result<f64, String> {
     }
 }
 
-fn edge_code(edge: Edge, scale: f64, elevation: f64) -> Result<String, &'static str> {
+fn edge_code(edge: Edge, scale: f64, elevation: Option<f64>) -> Result<String, &'static str> {
     let point = |p: Vector3| {
         let coords = (p.x * scale, p.y * scale, p.z * scale);
         if !coords.0.is_finite() || !coords.1.is_finite() || !coords.2.is_finite() {
             return Err("non-finite coordinates");
         }
-        if elevation != p.z {
+        if elevation.is_some_and(|z| z != p.z) {
             return Err("profile must lie in a single plane parallel to XY");
         }
         Ok(coords)
@@ -168,16 +193,14 @@ fn edge_code(edge: Edge, scale: f64, elevation: f64) -> Result<String, &'static 
 }
 
 fn placed_curve(call: String, at: Placement, scale: f64) -> Result<String, &'static str> {
-    let m = at.xy;
-    if m.a == 1. && m.d == 1. && m.b == 0. && m.c == 0. && m.e == 0. && m.f == 0. {
+    if at == Placement::IDENTITY {
         return Ok(call);
     }
-    let x = m.e * scale;
-    let y = m.f * scale;
-    if !x.is_finite() || !y.is_finite() {
-        return Err("non-finite translation");
+    let matrix = at.matrix(scale);
+    if !matrix.iter().flatten().all(|v| v.is_finite()) {
+        return Err("non-finite transform");
     }
-    Ok(format!("{call}.transformGeometry(cq.Matrix([[{:?}, {:?}, 0, {x:?}], [{:?}, {:?}, 0, {y:?}], [0, 0, 1, 0]]))",m.a,m.c,m.b,m.d))
+    Ok(format!("{call}.transformGeometry(cq.Matrix({matrix:?}))"))
 }
 
 fn placed_edge(
@@ -185,32 +208,38 @@ fn placed_edge(
     at: Placement,
     scale: f64,
     elevation: &mut Option<f64>,
+    extrude: bool,
 ) -> Result<String, &'static str> {
-    let z = *elevation.get_or_insert(at.z(match edge {
-        Edge::Line(p, _) | Edge::Arc(p, _, _) | Edge::Circle(p, _) => p.z,
-    }));
-    let m = at.xy;
-    let uniform = (m.a == m.d && m.b == -m.c) || (m.a == -m.d && m.b == m.c);
-    // Three transformed points describe the wrong circle under a stretch.
-    let transform_curve = !uniform && !matches!(edge, Edge::Line(..));
-    let point = |p: Vector3| {
-        if transform_curve {
-            Vector3::new(p.x, p.y, at.z(p.z))
-        } else {
-            at.point(p)
+    let p = match edge {
+        Edge::Line(p, _) | Edge::Arc(p, _, _) | Edge::Circle(p, _) => p,
+    };
+    let tilted = at.x.z != 0. || at.y.z != 0.;
+    if extrude && tilted && !matches!(edge, Edge::Line(..)) {
+        return Err("unsupported tilted profile for XY extrusion");
+    }
+    let z = at.point(p).z;
+    if extrude && *elevation.get_or_insert(z) != z {
+        return Err("profile must lie in a single plane parallel to XY");
+    }
+    let length = at.x.length();
+    let uniform = (length - at.y.length()).abs() <= length * 1e-13
+        && at.x.dot(&at.y).abs() <= length * length * 1e-13;
+    let placed = match edge {
+        Edge::Line(a, b) => Edge::Line(at.point(a), at.point(b)),
+        Edge::Arc(a, m, b) if uniform => Edge::Arc(at.point(a), at.point(m), at.point(b)),
+        Edge::Circle(c, r) if uniform && !tilted => Edge::Circle(at.point(c), r * at.x.length()),
+        _ => {
+            return placed_curve(
+                format!("cq.Edge.{}", edge_code(edge, scale, Some(p.z))?),
+                at,
+                scale,
+            )
         }
     };
-    let placed = match edge {
-        Edge::Line(a, b) => Edge::Line(point(a), point(b)),
-        Edge::Arc(a, m, b) => Edge::Arc(point(a), point(m), point(b)),
-        Edge::Circle(c, r) => Edge::Circle(point(c), if uniform { r * m.a.hypot(m.b) } else { r }),
-    };
-    let call = format!("cq.Edge.{}", edge_code(placed, scale, z)?);
-    if transform_curve {
-        placed_curve(call, at, scale)
-    } else {
-        Ok(call)
-    }
+    Ok(format!(
+        "cq.Edge.{}",
+        edge_code(placed, scale, extrude.then_some(z))?
+    ))
 }
 
 fn calls(
@@ -218,20 +247,36 @@ fn calls(
     at: Placement,
     scale: f64,
     elevation: &mut Option<f64>,
+    extrude: bool,
+    skipped: &mut BTreeMap<String, usize>,
 ) -> Result<Vec<String>, &'static str> {
+    use EntityType::*;
+    let mut local_plane = None;
+    let at = match entity {
+        Circle(c) => at.ocs(c.normal)?,
+        Arc(a) => at.ocs(a.normal)?,
+        LwPolyline(p) => at.ocs(p.normal)?,
+        Polyline2D(p) => at.ocs(p.normal)?,
+        _ => at,
+    };
     match entity {
-        EntityType::Spline(s) => Ok(vec![spline::code(s, at, scale, elevation)?]),
+        EntityType::Spline(s) => Ok(vec![spline::code(
+            s,
+            at,
+            scale,
+            if extrude { elevation } else { &mut local_plane },
+        )?]),
         EntityType::Ellipse(e)
             if e.normal.x == 0. && e.normal.y == 0. && e.normal.z != 0. && e.major_axis.z == 0. =>
         {
-            let z = at.z(e.center.z);
-            if *elevation.get_or_insert(z) != z {
+            let z = at.point(e.center).z;
+            if extrude && (at.x.z != 0. || at.y.z != 0. || *elevation.get_or_insert(z) != z) {
                 return Err("profile must lie in a single plane parallel to XY");
             }
             let axis = e.major_axis;
             let a = axis.x.hypot(axis.y) * scale;
             let b = a * e.minor_axis_ratio;
-            let center = (e.center.x * scale, e.center.y * scale, z * scale);
+            let center = (e.center.x * scale, e.center.y * scale, e.center.z * scale);
             let start = e.start_parameter.to_degrees();
             let end = e.end_parameter.to_degrees();
             if a <= 0.
@@ -250,10 +295,19 @@ fn calls(
             );
             Ok(vec![placed_curve(call, at, scale)?])
         }
-        _ => edges(entity)?
-            .into_iter()
-            .map(|edge| placed_edge(edge, at, scale, elevation))
-            .collect(),
+        _ => {
+            let mut result = Vec::new();
+            for edge in edges(entity)? {
+                if let Edge::Line(a, b) = edge {
+                    if (at.point(a) - at.point(b)).length() * scale <= 1e-7 {
+                        *skipped.entry("zero-length segments".into()).or_default() += 1;
+                        continue;
+                    }
+                }
+                result.push(placed_edge(edge, at, scale, elevation, extrude)?);
+            }
+            Ok(result)
+        }
     }
 }
 
@@ -265,10 +319,13 @@ fn script(
     let scale = mm_per_unit(doc.header.insertion_units)?;
     let selected: BTreeSet<_> = options.layers.iter().map(|s| s.to_lowercase()).collect();
     let mut missing = selected.clone();
-    let mut code = String::new();
+    let mut visible = String::new();
+    let mut hidden = String::new();
+    let mut skipped = BTreeMap::new();
+    let mut bodies = BTreeMap::new();
     let mut elevation = None;
-    let mut previous_layer = None;
-    blocks::visit(doc, origins, |entity, layer, at| {
+    let mut previous_layer = [None, None];
+    blocks::visit(doc, origins, |entity, layer, at, is_hidden| {
         let key = layer.to_lowercase();
         if !selected.is_empty() && !selected.contains(&key) {
             return Ok(());
@@ -279,23 +336,58 @@ fn script(
                 entity.as_entity().entity_type()
             )
         };
-        for call in calls(entity, at, scale, &mut elevation).map_err(error)? {
-            if previous_layer != Some(layer) {
+        let active = !is_hidden || !selected.is_empty();
+        let extrude = options.height_mm.is_some() && active;
+        let generated = match entity {
+            EntityType::Solid3D(s) if !extrude && !s.acis_data.sab_data.is_empty() => {
+                let handle = s.common.handle.value();
+                bodies.entry(handle).or_insert_with(|| {
+                    use std::fmt::Write;
+                    let mut hex = String::new();
+                    for byte in &s.acis_data.sab_data {
+                        write!(hex, "{byte:02x}").expect("write string");
+                    }
+                    format!("    {handle}: bytes.fromhex('{hex}'),\n")
+                });
+                let matrix = at.matrix(1.).map(|row| row.map(|v| v * scale));
+                Ok(vec![format!("*solid_edges({handle}, {matrix:?})")])
+            }
+            _ => calls(entity, at, scale, &mut elevation, extrude, &mut skipped),
+        };
+        let calls = match generated {
+            Ok(c) => c,
+            Err(reason) if !extrude && reason.starts_with("unsupported profile") => {
+                *skipped
+                    .entry(entity.as_entity().entity_type().to_string())
+                    .or_default() += 1;
+                return Ok(());
+            }
+            Err(reason) => return Err(error(reason)),
+        };
+        let code = if is_hidden { &mut hidden } else { &mut visible };
+        let previous = &mut previous_layer[usize::from(is_hidden)];
+        for call in calls {
+            if *previous != Some(layer) {
                 // Escape newlines and controls even in comments. Only numbers enter expressions.
                 code.push_str(&format!("        # Layer {layer:?}\n"));
-                previous_layer = Some(layer);
+                *previous = Some(layer);
             }
             code.push_str(&format!("        {call},\n"));
             missing.remove(&key);
         }
         Ok(())
     })?;
+    if !skipped.is_empty() {
+        eprintln!("Skipped: {skipped:?}");
+    }
     if !missing.is_empty() {
         return Err(format!(
             "no profile edges on requested layer(s) {missing:?}"
         ));
     }
-    if code.is_empty() {
+    if visible.is_empty()
+        && (hidden.is_empty() || (options.height_mm.is_some() && selected.is_empty()))
+    {
         return Err("no model-space profile edges".into());
     }
     let height = options
@@ -303,7 +395,17 @@ fn script(
         .map_or_else(|| "None".to_owned(), |h| format!("{h:?}"));
     Ok(include_str!("cadquery_model.py")
         .replace("float | None = None", &format!("float | None = {height}"))
-        .replace("        # MODEL_EDGES", code.trim_end()))
+        .replace(
+            "INCLUDE_HIDDEN = False",
+            if selected.is_empty() {
+                "INCLUDE_HIDDEN = False"
+            } else {
+                "INCLUDE_HIDDEN = True"
+            },
+        )
+        .replace("    # SAB_DATA", &bodies.into_values().collect::<String>())
+        .replace("    # HIDDEN_EDGES", hidden.trim_end())
+        .replace("    # MODEL_EDGES", visible.trim_end()))
 }
 
 fn export(input: &Path, path: &Path, options: &Options) -> Result<(), String> {
@@ -428,11 +530,36 @@ mod tests {
         let mut circle = Circle::from_coords(3., 1., 0., 1.);
         circle.normal = Vector3::new(0., 1., 0.);
         doc.add_entity(EntityType::Circle(circle)).unwrap();
+        assert!(script(&doc, &options, &origins).is_ok());
+        let options = Options {
+            height_mm: Some(5.),
+            ..options
+        };
         assert!(script(&doc, &options, &origins)
             .unwrap_err()
             .contains("unsupported"));
-        assert!(edge_code(Edge::Line(Vector3::ZERO, Vector3::ZERO), 1., 0.).is_err());
-        assert!(edge_code(Edge::Circle(Vector3::ZERO, f64::INFINITY), 1., 0.).is_err());
+        assert!(edge_code(Edge::Line(Vector3::ZERO, Vector3::ZERO), 1., Some(0.)).is_err());
+        assert!(edge_code(Edge::Circle(Vector3::ZERO, f64::INFINITY), 1., Some(0.)).is_err());
         assert!(mm_per_unit(-1).is_err());
+    }
+    /* REQ-CLI-060: legacy fitted vertices exclude the separate control frame. */
+    #[test]
+    fn use_fitted_path_without_control_polygon() {
+        use acadrust::entities::VertexFlags;
+        let mut path = Polyline2D::new();
+        path.flags = PolylineFlags::SPLINE_FIT;
+        for (x, flags) in [
+            (0., VertexFlags::SPLINE_VERTEX),
+            (9., VertexFlags::SPLINE_CONTROL),
+            (2., VertexFlags::SPLINE_VERTEX),
+        ] {
+            let mut vertex = Vertex2D::new(Vector3::new(x, 0., 0.));
+            vertex.flags = flags;
+            path.add_vertex(vertex);
+        }
+        assert_eq!(
+            edges(&EntityType::Polyline2D(path)),
+            Ok(vec![Edge::Line(Vector3::ZERO, Vector3::new(2., 0., 0.))])
+        );
     }
 }

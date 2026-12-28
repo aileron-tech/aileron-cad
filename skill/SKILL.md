@@ -1,6 +1,6 @@
 ---
 name: aileron-cad
-description: Build editable CadQuery models directly from DWG or DXF layers, blocks and splines. Extrude closed profiles to STEP and STL. Render and index drawings, STEP assemblies, KiCad, Gerber, Excellon, STL, 3MF, OBJ and G-code.
+description: Build editable CadQuery models directly from DWG or DXF layers, blocks and splines. Measure spatial sketches and hidden lines. Extrude closed profiles to STEP and STL. Render and index drawings, STEP assemblies, KiCad, Gerber, Excellon, STL, 3MF, OBJ and G-code.
 ---
 
 # aileron-cad
@@ -26,6 +26,13 @@ and supplies a height in mm.
 aileron-cad drawing.dwg --cadquery --layer Outline --layer Bores --out sketch
 aileron-cad plate.dxf --cadquery --extrude 5 --out part
 ```
+
+For a mixed drawing, first run the sketch on all layers. Execute the
+generated script with CadQuery and report the visible and hidden edge
+counts and lengths, units and any skipped geometry. A 3DSOLID wireframe
+supports length measurements only. Use a closed XY profile for extrusion.
+Hidden edges stay in the sketch. By default extrusion excludes them.
+Specify layers only when their hidden edges should also participate.
 
 Use a fresh output directory. Check the exit status and `cadquery/f00.py`.
 With `--extrude`, verify both `f00.step` and `f00.stl`. Report unit assumptions,

@@ -1,11 +1,12 @@
 //! Recover BLOCK origins and R2013+ fit data lost by acadrust 0.4.
 use crate::CadFormat;
-use acadrust::entities::EntityType;
+use acadrust::entities::{EntityType, LwVertex};
 use acadrust::io::dwg::dwg_stream_readers::{
     handle_reader,
     object_reader::{tables, DwgObjectReader},
 };
 use acadrust::io::dxf::GroupCodeValueType;
+use acadrust::types::Vector2;
 use acadrust::types::Vector3;
 use acadrust::{CadDocument, DwgReader};
 use std::collections::HashMap;
@@ -20,9 +21,12 @@ pub(super) fn read(
     doc: &mut CadDocument,
 ) -> Result<Origins, String> {
     let modern = format == CadFormat::Dwg && doc.version >= acadrust::DxfVersion::AC1027;
-    if !doc.entities().any(|e| {
-        matches!(e, EntityType::Insert(_)) || (modern && matches!(e, EntityType::Spline(_)))
-    }) {
+    if format == CadFormat::Dwg
+        && !doc.entities().any(|e| {
+            matches!(e, EntityType::Insert(_) | EntityType::Solid3D(_))
+                || (modern && matches!(e, EntityType::Spline(_) | EntityType::LwPolyline(_)))
+        })
+    {
         return Ok(Origins::new());
     }
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match format {
@@ -55,7 +59,54 @@ fn dwg(path: &Path, doc: &mut CadDocument) -> ReadResult<Origins> {
         origins.insert(block.name.to_uppercase(), header.base_point);
     }
     if doc.version >= acadrust::DxfVersion::AC1027 {
+        if doc.entities().any(|e| matches!(e, EntityType::Solid3D(_))) {
+            let section = reader.get_section_buffer("AcDb:AcDsPrototype_1b", &info)?;
+            let mut blobs = super::solid::by_handle(&section);
+            for e in doc.entities_mut() {
+                if let EntityType::Solid3D(s) = e {
+                    s.acis_data.sab_data =
+                        blobs.remove(&s.common.handle.value()).unwrap_or_default();
+                }
+            }
+        }
         for entity in doc.entities_mut() {
+            // acadrust 0.4 reads BE instead of 3BD for an explicit normal.
+            if let EntityType::LwPolyline(p) = entity {
+                if (p.normal.length() - 1.).abs() > 1e-8 || !p.normal.length().is_finite() {
+                    let offset = records
+                        .offset_for(p.common.handle.value())
+                        .ok_or("missing polyline")?;
+                    let pos = offset
+                        .checked_sub(info.objects_base_offset)
+                        .ok_or("invalid polyline offset")?;
+                    let (kind, mut data) = records.read_record_at(pos.try_into()?)?;
+                    records.read_common_entity_data(&mut data, kind);
+                    let flags = data.read_bit_short();
+                    if flags & 1 == 0 || flags & (2 | 16 | 32 | 1024) != 0 {
+                        return Err("invalid polyline normal".into());
+                    }
+                    if flags & 4 != 0 {
+                        p.constant_width = data.read_bit_double();
+                    }
+                    if flags & 8 != 0 {
+                        p.elevation = data.read_bit_double();
+                    }
+                    p.normal = data.read_3bit_double();
+                    let n = data.read_bit_long();
+                    if !(1..=1_000_000).contains(&n) {
+                        return Err("invalid vertex count".into());
+                    }
+                    let mut v = Vector2::new(data.read_raw_double(), data.read_raw_double());
+                    p.vertices = vec![LwVertex::new(v)];
+                    for _ in 1..n {
+                        v = Vector2::new(
+                            data.read_bit_double_with_default(v.x),
+                            data.read_bit_double_with_default(v.y),
+                        );
+                        p.vertices.push(LwVertex::new(v));
+                    }
+                }
+            }
             let EntityType::Spline(s) = entity else {
                 continue;
             };
@@ -91,7 +142,19 @@ fn dwg(path: &Path, doc: &mut CadDocument) -> ReadResult<Origins> {
 }
 
 fn dxf(path: &Path, doc: &mut CadDocument) -> ReadResult<Origins> {
-    let bytes = std::fs::read(path)?;
+    let mut bytes = std::fs::read(path)?;
+    if bytes.windows(7).any(|s| s == b"COMMENT") {
+        if let Some(cleaned) = crate::dxf::without_comments(path) {
+            bytes = cleaned;
+        }
+    }
+    let mut layer = false;
+    let mut layer_name = String::new();
+    let solids = doc.entities().any(|e| matches!(e, EntityType::Solid3D(_)));
+    let mut record = false;
+    let mut handle = None;
+    let mut asm = false;
+    let mut bodies = HashMap::<u64, Vec<u8>>::new();
     let mut origins = Origins::new();
     let mut block = false;
     let mut name = String::new();
@@ -102,6 +165,11 @@ fn dxf(path: &Path, doc: &mut CadDocument) -> ReadResult<Origins> {
     let mut consume = |code: i32, value: &str| -> ReadResult<bool> {
         match code {
             0 => {
+                layer = value == "LAYER";
+                layer_name.clear();
+                record = value == "ACDSRECORD";
+                handle = None;
+                asm = false;
                 if block {
                     origins.insert(name.clone(), base);
                 }
@@ -126,8 +194,28 @@ fn dxf(path: &Path, doc: &mut CadDocument) -> ReadResult<Origins> {
                     }
                 }
                 base = Vector3::ZERO;
-                if value == "ENDSEC" && !origins.is_empty() {
+                if value == "ENDSEC" && !origins.is_empty() && !solids {
                     return Ok(true);
+                }
+            }
+            2 if layer => layer_name = value.to_owned(),
+            62 if layer => {
+                // Off is the sign of the ACI color, independent of frozen flags.
+                if let Some(l) = doc.layers.get_mut(&layer_name) {
+                    l.flags.off = value.parse::<i16>()? < 0;
+                }
+            }
+            320 if record => handle = Some(u64::from_str_radix(value, 16)?),
+            2 if record => asm = value == "ASM_Data",
+            310 if asm => {
+                let bytes = bodies
+                    .entry(handle.ok_or("missing ACIS handle")?)
+                    .or_default();
+                if !value.is_ascii() || !value.len().is_multiple_of(2) {
+                    return Err("invalid SAB hex".into());
+                }
+                for i in (0..value.len()).step_by(2) {
+                    bytes.push(u8::from_str_radix(&value[i..i + 2], 16)?);
                 }
             }
             2 if block => name = value.to_uppercase(),
@@ -154,12 +242,25 @@ fn dxf(path: &Path, doc: &mut CadDocument) -> ReadResult<Origins> {
     } else {
         let text = String::from_utf8_lossy(&bytes);
         let mut lines = text.lines();
-        while let (Some(key), Some(value)) = (lines.next(), lines.next()) {
+        while let Some(key) = lines.next() {
+            if key.trim().is_empty() {
+                continue;
+            }
+            let value = lines.next().ok_or("missing DXF group value")?;
             if consume(
                 key.trim_start_matches('\u{feff}').trim().parse()?,
                 value.trim(),
             )? {
                 break;
+            }
+        }
+    }
+    if solids {
+        for entity in doc.entities_mut() {
+            if let EntityType::Solid3D(s) = entity {
+                if let Some(blob) = bodies.remove(&s.common.handle.value()) {
+                    s.acis_data.sab_data = blob;
+                }
             }
         }
     }
@@ -210,12 +311,12 @@ fn binary_group(data: &mut &[u8], legacy: bool) -> ReadResult<(i32, String)> {
                 .iter()
                 .position(|b| *b == 0)
                 .ok_or("unterminated string")?;
-            if matches!(code, 0 | 2) {
+            if matches!(code, 0 | 2 | 320) {
                 value = String::from_utf8_lossy(&data[..n]).into_owned();
             }
             n + 1
         }
-        Type::Int16 if code == 70 => {
+        Type::Int16 if matches!(code, 62 | 70) => {
             value = i16::from_le_bytes(take(data)?).to_string();
             0
         }
@@ -227,7 +328,16 @@ fn binary_group(data: &mut &[u8], legacy: bool) -> ReadResult<(i32, String)> {
         Type::Int32 => 4,
         Type::Int16 | Type::Byte => 2,
         Type::Bool => 1,
-        Type::BinaryData => take::<1>(data)?[0] as usize,
+        Type::BinaryData => {
+            let n = take::<1>(data)?[0] as usize;
+            if code == 310 {
+                use std::fmt::Write;
+                for byte in data.get(..n).ok_or("truncated binary DXF")? {
+                    write!(value, "{byte:02x}")?;
+                }
+            }
+            n
+        }
         _ => return Err(format!("unknown group {code}").into()),
     };
     *data = data.get(skip..).ok_or("truncated binary DXF")?;

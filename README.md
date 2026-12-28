@@ -86,11 +86,17 @@ image can generate the script. Run extrusion in an environment with CadQuery.
   editable edges with their base points, scales, rotations and reflections
   applied. Layer 0 inherits the insert layer. Named child layers keep their
   names. Each instance can be edited independently.
-- Use lines, circles, arcs, ellipses, lightweight polylines, Polyline2D and
-  splines in one XY plane. B-splines retain their poles, knots and weights.
-  Fit-only curves use interpolation. Annotations and paper space are excluded.
-  External references, tilted blocks and unsupported profile geometry can
-  stop the export. See the [public examples](skill/references/cli.md#check-a-model).
+- A sketch keeps the original Z coordinates and tilted block placements.
+  Run `python3 -I sketch/cadquery/f00.py` to measure the visible and hidden
+  edges separately. Only extrusion needs a closed profile in one XY plane.
+  By default it uses visible edges. Explicit layer selection includes hidden
+  edges on the requested layers.
+- Lines, circles, arcs, ellipses, polylines and splines are editable.
+  B-splines retain their poles, knots and weights. Fit-only curves use
+  interpolation. Supported 3DSOLID records contribute wireframe edges.
+  Paper space and annotations are excluded. Check the diagnostics for
+  skipped geometry. External references require their source drawing.
+  See the [public examples](skill/references/cli.md#check-a-model).
 - Lengths use [drawing units](https://help.autodesk.com/view/ARCHDESK/2027/ENU/?guid=GUID-A58A87BB-482B-4042-A00A-EEF55A2B4FD8)
   (`$INSUNITS` codes 1 through 14). Unitless drawings use 1 mm per unit with
   a warning. Extrusion uses a positive height in mm along +Z. Endpoints

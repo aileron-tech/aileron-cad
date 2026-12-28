@@ -15,12 +15,9 @@ pub(super) fn code(
     };
     let mut coords = Vec::with_capacity(points.len());
     for p in points {
-        let p = if fit {
-            acadrust::types::Vector3::new(p.x, p.y, at.z(p.z))
-        } else {
-            at.point(*p)
-        };
-        if *elevation.get_or_insert(p.z) != p.z {
+        let world = at.point(*p);
+        let p = if fit { *p } else { world };
+        if *elevation.get_or_insert(world.z) != world.z {
             return Err("profile must lie in a single plane parallel to XY");
         }
         let q = (p.x * scale, p.y * scale, p.z * scale);

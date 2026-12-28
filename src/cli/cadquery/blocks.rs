@@ -1,5 +1,4 @@
 use super::origins::Origins;
-use crate::model::{Aff, P};
 use acadrust::{
     entities::{EntityType, Insert},
     tables::BlockRecord,
@@ -7,53 +6,112 @@ use acadrust::{
     CadDocument,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct Placement {
-    pub xy: Aff,
-    z_scale: f64,
-    z_offset: f64,
+    pub x: Vector3,
+    pub y: Vector3,
+    pub z: Vector3,
+    pub origin: Vector3,
 }
 
 impl Placement {
-    pub fn z(self, z: f64) -> f64 {
-        self.z_offset + self.z_scale * z
+    pub const IDENTITY: Self = Self {
+        x: Vector3::UNIT_X,
+        y: Vector3::UNIT_Y,
+        z: Vector3::UNIT_Z,
+        origin: Vector3::ZERO,
+    };
+
+    fn vector(self, p: Vector3) -> Vector3 {
+        self.x * p.x + self.y * p.y + self.z * p.z
     }
+
     pub fn point(self, p: Vector3) -> Vector3 {
-        let q = self.xy.apply(P::new(p.x, p.y));
-        Vector3::new(q.x, q.y, self.z(p.z))
+        self.origin + self.vector(p)
+    }
+
+    pub fn matrix(self, scale: f64) -> [[f64; 4]; 3] {
+        let p = self.origin * scale;
+        [
+            [self.x.x, self.y.x, self.z.x, p.x],
+            [self.x.y, self.y.y, self.z.y, p.y],
+            [self.x.z, self.y.z, self.z.z, p.z],
+        ]
+    }
+
+    // AutoCAD arbitrary axis algorithm, in the enclosing block's coordinates.
+    pub fn ocs(self, normal: Vector3) -> Result<Self, &'static str> {
+        let mut z = normal.normalize();
+        if !z.length().is_finite() || z.length() == 0. {
+            return Err("invalid normal");
+        }
+        if z.x.abs().max(z.y.abs()) < 1e-12 {
+            z = Vector3::UNIT_Z * z.z.signum();
+        }
+        let reference = if z.x.abs().max(z.y.abs()) < 1. / 64. {
+            Vector3::UNIT_Y
+        } else {
+            Vector3::UNIT_Z
+        };
+        let x = reference.cross(&z).normalize();
+        Ok(Self {
+            x: self.vector(x),
+            y: self.vector(z.cross(&x)),
+            z: self.vector(z),
+            origin: self.origin,
+        })
     }
 
     fn child(self, i: &Insert, base: Vector3, col: u16, row: u16) -> Result<Self, String> {
-        let n = i.normal;
-        if n.x != 0. || n.y != 0. || n.z.abs() != 1. {
-            return Err(format!("tilted INSERT {:?}", i.block_name));
-        }
-        let p = i.insert_point;
-        // A -Z normal reverses the object coordinate system's X and Z axes.
-        let ocs = Aff::insert(0., 0., 0., n.z, 1.);
-        let place = Aff::insert(p.x, p.y, i.rotation, 1., 1.);
-        let local = Aff::insert(
-            f64::from(col) * i.column_spacing - base.x * i.x_scale(),
-            f64::from(row) * i.row_spacing - base.y * i.y_scale(),
-            0.,
-            i.x_scale(),
-            i.y_scale(),
-        );
-        let xy = self.xy.then(&ocs).then(&place).then(&local);
-        let z_scale = self.z_scale * n.z * i.z_scale();
-        let z_offset = self.z(n.z * p.z) - base.z * z_scale;
-        if ![xy.a, xy.b, xy.c, xy.d, xy.e, xy.f, z_offset, z_scale]
-            .iter()
-            .all(|v| v.is_finite())
-            || xy.a * xy.d == xy.b * xy.c
+        let frame = self.ocs(i.normal)?;
+        let (s, c) = i.rotation.sin_cos();
+        let x = frame.x * c + frame.y * s;
+        let y = frame.y * c - frame.x * s;
+        let mut child = Self {
+            x: x * i.x_scale(),
+            y: y * i.y_scale(),
+            z: frame.z * i.z_scale(),
+            origin: frame.point(i.insert_point)
+                + x * (f64::from(col) * i.column_spacing)
+                + y * (f64::from(row) * i.row_spacing),
+        };
+        child.origin = child.origin - child.vector(base);
+        if !child.matrix(1.).iter().flatten().all(|v| v.is_finite())
+            || child.x.cross(&child.y).length() == 0.
         {
             return Err(format!("invalid INSERT transform {:?}", i.block_name));
         }
-        Ok(Self {
-            xy,
-            z_offset,
-            z_scale,
-        })
+        Ok(child)
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Visibility {
+    suppressed: bool,
+    dashed: bool,
+}
+
+impl Visibility {
+    fn resolve(self, doc: &CadDocument, entity: &EntityType, layer: &str) -> Self {
+        let style = doc.layers.get(layer);
+        let common = entity.common();
+        let is_dashed = |name: &str| {
+            matches!(
+                name.to_ascii_uppercase().as_str(),
+                "HIDDEN" | "HIDDEN2" | "HIDDENX2" | "DASHED" | "DASHED2" | "DASHEDX2"
+            )
+        };
+        let dashed = match common.linetype.to_ascii_uppercase().as_str() {
+            "" | "BYLAYER" => style.is_some_and(|l| is_dashed(&l.line_type)),
+            "BYBLOCK" => self.dashed,
+            other => is_dashed(other),
+        };
+        Self {
+            dashed,
+            suppressed: self.suppressed
+                || common.invisible
+                || style.is_some_and(|l| !l.is_visible()),
+        }
     }
 }
 
@@ -65,12 +123,13 @@ struct Walker<'a, F> {
     emit: F,
 }
 
-impl<'a, F: FnMut(&'a EntityType, &'a str, Placement) -> Result<(), String>> Walker<'a, F> {
+impl<'a, F: FnMut(&'a EntityType, &'a str, Placement, bool) -> Result<(), String>> Walker<'a, F> {
     fn visit(
         &mut self,
         block: &'a BlockRecord,
         parent: &'a str,
         at: Placement,
+        parent_style: Visibility,
     ) -> Result<(), String> {
         if self.path.contains(&block.name.as_str()) {
             return Err(format!("recursive block {:?}", block.name));
@@ -85,6 +144,7 @@ impl<'a, F: FnMut(&'a EntityType, &'a str, Placement) -> Result<(), String>> Wal
                 "0" => parent,
                 name => name,
             };
+            let style = parent_style.resolve(self.doc, e, layer);
             if let EntityType::Insert(i) = e {
                 let target = self
                     .doc
@@ -108,11 +168,11 @@ impl<'a, F: FnMut(&'a EntityType, &'a str, Placement) -> Result<(), String>> Wal
                     .ok_or("too many block instances")?;
                 for row in 0..i.row_count {
                     for col in 0..i.column_count {
-                        self.visit(target, layer, at.child(i, *base, col, row)?)?;
+                        self.visit(target, layer, at.child(i, *base, col, row)?, style)?;
                     }
                 }
             } else {
-                (self.emit)(e, layer, at)?;
+                (self.emit)(e, layer, at, style.suppressed || style.dashed)?;
             }
         }
         self.path.pop();
@@ -123,7 +183,7 @@ impl<'a, F: FnMut(&'a EntityType, &'a str, Placement) -> Result<(), String>> Wal
 pub(super) fn visit<'a>(
     doc: &'a CadDocument,
     origins: &'a Origins,
-    emit: impl FnMut(&'a EntityType, &'a str, Placement) -> Result<(), String>,
+    emit: impl FnMut(&'a EntityType, &'a str, Placement, bool) -> Result<(), String>,
 ) -> Result<(), String> {
     let model = doc
         .block_records
@@ -136,13 +196,5 @@ pub(super) fn visit<'a>(
         path: Vec::new(),
         remaining: 100_000,
     }
-    .visit(
-        model,
-        "0",
-        Placement {
-            xy: Aff::IDENTITY,
-            z_offset: 0.,
-            z_scale: 1.,
-        },
-    )
+    .visit(model, "0", Placement::IDENTITY, Visibility::default())
 }

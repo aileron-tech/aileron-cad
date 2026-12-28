@@ -10,6 +10,7 @@
 
 pub mod cli;
 pub mod color;
+mod dxf;
 pub mod geom3d;
 pub mod metadata;
 pub mod model;
@@ -341,7 +342,19 @@ fn read_document(path: &Path, format: CadFormat) -> Result<CadDocument, String> 
                     failsafe: true,
                     default_encoding: None,
                 });
-            std::panic::catch_unwind(AssertUnwindSafe(move || reader.read()))
+            std::panic::catch_unwind(AssertUnwindSafe(move || {
+                reader.read().or_else(|original| {
+                    let Some(data) = dxf::without_comments(path) else {
+                        return Err(original);
+                    };
+                    let doc = DxfReader::from_reader(std::io::Cursor::new(data))?.read()?;
+                    eprintln!(
+                        "{}: ignored nonstandard DXF COMMENT records",
+                        path.display()
+                    );
+                    Ok(doc)
+                })
+            }))
         }
         other => return Err(format!("{} is not an AutoCAD DWG/DXF document", other.display_name())),
     };

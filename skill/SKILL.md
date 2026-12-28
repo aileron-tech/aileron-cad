@@ -1,6 +1,6 @@
 ---
 name: aileron-cad
-description: Convert and index engineering files across DWG, DXF, SVG, STEP, KiCad PCB/Schematic, Gerber, Excellon Drill, STL, 3MF, OBJ, and G-code into PNG previews, vector SVG pages, readable tile crops, position-referenced text layers, and structured JSON metadata. Use for CAD drawings, 3D assemblies, PCB boards/schematics/Gerbers, 3D-print meshes/toolpaths, and RAG or VLM ingestion pipelines.
+description: Export editable CadQuery profiles from DWG or DXF and extrude them to STEP and STL. Render and index drawings, STEP assemblies, KiCad, Gerber, Excellon, STL, 3MF, OBJ and G-code for search, previews and vision models.
 ---
 
 # aileron-cad
@@ -12,7 +12,21 @@ description: Convert and index engineering files across DWG, DXF, SVG, STEP, KiC
 - **PCB & Electronics:** KiCad PCB (`.kicad_pcb`), KiCad Schematic (`.kicad_sch`), Gerber RS-274X (`.gbr`, `.gtl`, `.gbl`, `.gts`, `.gbs`, `.gto`, `.gbo`, `.gm1`, `.gko`), Excellon Drill (`.drl`, `.xln`)
 - **3D Printing:** STL (binary and ASCII), 3MF (`.3mf`), Wavefront OBJ (`.obj`), slicer G-code (`.gcode`, `.gco`)
 
-Each run writes page PNGs, optional vector SVGs (`--svg`), optional ~1500 px readable tile crops (`--tiles`), lossless pixel-anchored text layers (`labels/*.json`), structured per-file metadata (`json/*.json`), and an HTML report (`report.html`).
+By default the CLI writes page PNGs, optional vector SVGs (`--svg`), optional tiles (`--tiles`), text layers (`labels/*.json`), metadata (`json/*.json`) and an HTML report.
+
+## Editable CAD models
+
+For an editable DWG or DXF profile, use `--cadquery`. Select actual drawing
+layers with repeated `--layer` flags. Add `--extrude` when the user requests
+a solid and specifies its height in mm. Otherwise export the sketch alone.
+
+```sh
+aileron-cad plate.dxf --cadquery --layer Outline --layer Bores --extrude 5 --out part
+```
+
+Check the exit status and the files under `part/cadquery/`. The script needs
+no source drawing. Extrusion requires CadQuery in the active Python environment.
+Report unitless input and open contours. See [the CLI reference](references/cli.md).
 
 ## Get the tool
 
@@ -26,7 +40,7 @@ docker build -t aileron-cad:latest .
 cargo build --release
 ```
 
-Native runs require a TrueType font. Default lookup order: `--font TTF`, `AILERON_CAD_FONT`, `DWG2PNG_FONT`, then `/System/Library/Fonts/Supplemental/Arial.ttf`. In Docker, both environment variables default to `/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf`.
+Rendering requires a TrueType font. The CLI checks `--font TTF`, `AILERON_CAD_FONT`, `DWG2PNG_FONT`, then `/System/Library/Fonts/Supplemental/Arial.ttf`. The Docker image includes DejaVu Sans.
 
 ## Run it
 

@@ -200,3 +200,17 @@ or payment.
   - `puzzle_all_cura.gcode`: Cura 2.3.1, 119 `;LAYER:` layers, 0.2 mm height, 19,604 extrusion / 10,652 travel moves, `3206.5 mm` filament, `3485 s`, 195 C / 50 C.
   - `benchy_slic3r_prusa.gcode`: Slic3r 1.33.3-prusa3d, 240 Z-change layers, 0.2 mm height, 45,504 extrusion / 4,183 travel moves, `4913.4 mm` filament, 200 C / 55 C.
 
+## 2026-12-28 - Editable DWG and DXF profiles
+
+Added `--cadquery` to export native model-space curves to an editable
+CadQuery workplane before tessellation. Repeated `--layer` flags
+combine an outline and its holes. `--extrude MM` builds both STEP and STL.
+Script generation runs without Python or fonts.
+
+Ten CadQuery tests and fifteen selected regression tests passed locally.
+The gear DXF had a 0.000134 mm gap at a rounded arc endpoint. A 0.001 mm
+join tolerance closed the bore. The exporter rejected a separate test
+profile with an open guide line. The drawing had no units, so the example used
+one millimetre per unit. At 5 mm height, OpenCascade read back one valid
+solid with one closed shell and the STL reader found a watertight mesh.
+The Rust STEP reader flagged its own triangulated mesh as open.

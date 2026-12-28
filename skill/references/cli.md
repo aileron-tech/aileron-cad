@@ -4,6 +4,7 @@
 
 ```
 aileron-cad <file-or-dir>... [--out DIR] [--font TTF] [--size PX] [--tiles] [--tile-size N] [--svg] [--no-compare]
+aileron-cad <drawing-or-dir>... --cadquery [--layer NAME]... [--extrude MM] [--out DIR]
 aileron-cad --mcp | --apify [args...]
 aileron-cad --help | -h
 ```
@@ -19,7 +20,21 @@ Positional arguments are files or directories. Directories are traversed recursi
 
 Format detection checks the leading bytes of each file first (`detect_format`) and falls back to the filename extension (`format_of`).
 
-## Flags
+## CadQuery mode
+
+`--cadquery` selects DWG and DXF model space. This mode skips rendering,
+fonts, page files, indexing and the report. Repeat `--layer NAME` to combine
+layers, or omit it for all layers. Each named layer must contribute curves.
+Use lines, arcs, circles or planar lightweight and 2D polylines. Explode
+blocks first. Annotations and paper space do not contribute edges.
+
+`--extrude MM` runs the generated script with the active `python3` (`python`
+on Windows) and CadQuery. Use a positive height in millimetres and closed
+contours. Joining uses a 0.001 mm tolerance. The CLI assumes one millimetre
+per unit for unitless input and warns on stderr. A failure returns a nonzero
+exit code after the batch. The script remains if extrusion fails.
+
+## Rendering flags
 
 | Flag | Default | Effect |
 |------|---------|--------|
@@ -45,7 +60,7 @@ Font lookup order:
 
 ### Library-only metadata indexing
 
-The CLI always renders pages and writes `json/fNN.json`. For metadata-only extraction without rasterization from Rust code, call `aileron_cad::index_to_json(path: &Path) -> Result<IndexDoc, String>`.
+For metadata-only extraction without rasterization from Rust code, call `aileron_cad::index_to_json(path: &Path) -> Result<IndexDoc, String>`.
 
 ## Examples
 

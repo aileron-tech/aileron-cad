@@ -1,5 +1,7 @@
 //! Aileron CAD CLI entry implementation (`aileron-cad` and `dwg2png` alias).
 
+mod cadquery;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -18,9 +20,10 @@ struct Args {
     size: f32,
     tiles: Option<u32>,
     svg: bool,
+    cadquery: Option<cadquery::Options>,
 }
 
-fn parse_args() -> Args {
+fn parse_args() -> Result<Args, String> {
     let mut inputs = Vec::new();
     let mut out = PathBuf::from("out");
     let mut font = std::env::var("AILERON_CAD_FONT")
@@ -30,33 +33,70 @@ fn parse_args() -> Args {
     let mut size = 3000.0_f32;
     let mut tiles = None;
     let mut svg = false;
+    let mut model = false;
+    let mut render_flags = false;
+    let mut layers = Vec::new();
+    let mut height_mm = None;
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
+        let mut value = || {
+            it.next()
+                .filter(|s| !s.trim().is_empty() && !s.starts_with("--"))
+                .ok_or_else(|| format!("{a} needs a value"))
+        };
+        render_flags |= matches!(
+            a.as_str(),
+            "--font" | "--size" | "--tiles" | "--tile-size" | "--svg"
+        );
         match a.as_str() {
-            "--out" => out = PathBuf::from(it.next().expect("--out needs a value")),
-            "--font" => font = it.next().expect("--font needs a value"),
-            "--no-compare" => compare = false,
-            "--size" => {
-                size = it
-                    .next()
-                    .expect("--size needs a value")
-                    .parse()
-                    .expect("--size must be a number")
+            "--out" => out = PathBuf::from(value()?),
+            "--cadquery" => model = true,
+            "--layer" => layers.push(value()?),
+            "--extrude" => {
+                if height_mm.is_some() {
+                    return Err("specify --extrude only once".into());
+                }
+                height_mm = Some(
+                    value()?
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|h| h.is_finite() && *h > 0.0)
+                        .ok_or("--extrude needs a positive height in mm")?,
+                );
             }
+            "--font" => font = value()?,
+            "--no-compare" => compare = false,
+            "--size" => size = value()?.parse().map_err(|_| "--size must be a number")?,
             "--svg" => svg = true,
             "--tiles" => tiles = Some(1500),
             "--tile-size" => {
                 tiles = Some(
-                    it.next()
-                        .expect("--tile-size needs a value")
+                    value()?
                         .parse()
-                        .expect("--tile-size must be a number"),
+                        .map_err(|_| "--tile-size must be a number")?,
                 )
             }
+            _ if a.starts_with("--") => return Err(format!("unknown option {a}")),
             _ => inputs.push(PathBuf::from(a)),
         }
     }
-    Args { inputs, out, font, compare, size, tiles, svg }
+    if model && render_flags {
+        return Err("--cadquery cannot be combined with rendering options".into());
+    }
+    if !model && (!layers.is_empty() || height_mm.is_some()) {
+        return Err("--layer and --extrude require --cadquery".into());
+    }
+    let cadquery = model.then_some(cadquery::Options { layers, height_mm });
+    Ok(Args {
+        inputs,
+        out,
+        font,
+        compare,
+        size,
+        tiles,
+        svg,
+        cadquery,
+    })
 }
 
 fn collect_drawings(p: &Path, out: &mut Vec<PathBuf>) {
@@ -154,8 +194,10 @@ fn invoked_name() -> String {
 
 fn usage() {
     let bin = invoked_name();
-    eprintln!("Aileron CAD — multi-format CAD, STEP, PCB & 3D-print renderer and indexer");
+    eprintln!("Aileron CAD - engineering file previews, indexing and CadQuery models");
     eprintln!("usage: {bin} <file-or-dir>... [--out DIR] [--font TTF] [--size PX] [--tiles] [--svg] [--no-compare]");
+    eprintln!("       {bin} <dwg-or-dxf-or-dir>... --cadquery [--layer NAME]... [--extrude MM] [--out DIR]");
+    eprintln!("       Write cadquery/fNN.py. With --extrude, also build STEP and STL using Python and CadQuery.");
     eprintln!("       {bin} --mcp | --apify   (run the MCP server or the Apify Actor)");
 }
 
@@ -171,10 +213,20 @@ pub fn run() {
         let rest: Vec<String> = cli.collect();
         std::process::exit(plugin::run(companion, &rest));
     }
-    let args = parse_args();
+    let args = parse_args().unwrap_or_else(|error| {
+        eprintln!("{error}");
+        std::process::exit(2);
+    });
     if args.inputs.is_empty() {
         usage();
         std::process::exit(1);
+    }
+    if let Some(options) = args.cadquery {
+        if let Err(error) = cadquery::run(&args.inputs, &args.out, &options) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
     }
     let opts = RenderOpts {
         target_long: args.size.clamp(512.0, 12000.0),
@@ -211,7 +263,10 @@ pub fn run() {
     for inp in &args.inputs {
         collect_drawings(inp, &mut files);
     }
-    eprintln!("found {} drawing(s) (CAD / STEP / PCB / 3D Print)", files.len());
+    eprintln!(
+        "found {} drawing(s) (CAD / STEP / PCB / 3D Print)",
+        files.len()
+    );
 
     let process = if args.svg {
         process_file_with_svg
@@ -253,7 +308,9 @@ pub fn run() {
                         reference_rel_png: format!("img/{ref_png}"),
                         reference_label: format!(
                             "Ground truth: {} (page 1, plotted PDF)",
-                            pdf.file_name().and_then(|s| s.to_str()).unwrap_or("ref.pdf")
+                            pdf.file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("ref.pdf")
                         ),
                     });
                 }

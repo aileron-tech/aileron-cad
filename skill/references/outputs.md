@@ -2,7 +2,14 @@
 
 All outputs are written under `--out`. `fNN` is the zero-padded file index in input order; `pMM` is the zero-padded page index.
 
-## Directory layout
+## CadQuery output
+
+`--cadquery` writes `cadquery/fNN.py` with editable model-space edges in mm.
+`result` holds the workplane. Use `build(None)` for the wires or `build(5)`
+for a 5 mm solid. With `--extrude MM`, the CLI also writes `cadquery/fNN.step`
+and `cadquery/fNN.stl`. Check the exit status before using those files.
+
+## Rendering directory layout
 
 ```
 out/

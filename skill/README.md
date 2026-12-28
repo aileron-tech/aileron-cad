@@ -8,6 +8,7 @@ Multi-format engineering file ingestion for AI pipelines. `aileron-cad` (with `d
 
 This skill guides an agent through running `aileron-cad` and consuming its artifacts:
 
+- Build editable CadQuery models from DWG/DXF layers and extrude closed profiles to STEP and STL
 - Render layouts, orthographic/isometric 3D views, PCB copper/silkscreen layers, schematics, Gerbers, drill maps, and G-code toolpaths to PNG and optional SVG
 - Extract pixel-anchored text layers (`labels/*.json`) without OCR
 - Generate readable tile crops (`--tiles`) for VLM inspection

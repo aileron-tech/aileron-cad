@@ -1,5 +1,8 @@
 # Aileron CAD (`aileron-cad`)
 
+Turn DWG and DXF profiles into [editable CadQuery models](#build-a-cadquery-model).
+Select layers and extrude them into STEP and STL in one command.
+
 Multi-format engineering file ingestion for AI pipelines (RAG, full-text search, and vision models). `aileron-cad` converts 2D CAD drawings, 3D STEP assemblies, PCB/electronics designs, and 3D-printing files into PNG previews, optional vector SVG pages, readable tile crops, position-referenced text layers, and structured JSON metadata.
 
 A `dwg2png` compatibility binary is built alongside `aileron-cad` and shares the same CLI and library.
@@ -32,7 +35,8 @@ Format detection inspects the leading file bytes first and falls back to the fil
 | 3D Print | `obj` (Wavefront OBJ) | `.obj` | `3D Print 4-View` (`p00`), `Isometric Preview` (`p01`) | `print_3d` + `geometry_3d`: n-gon triangulated mesh, topology, overhang % |
 | 3D Print | `gcode` (Cura, PrusaSlicer, Slic3r, BambuStudio, OrcaSlicer) | `.gcode`, `.gco` | `G-code Isometric Toolpath` (`p00`), `G-code Top & Side Views` (`p01`) | `print_3d`: slicer, layers (`;LAYER:` and Z-change), layer height, filament mm/g, print time, temps, extrusion/travel moves |
 
-`aileron-cad` runs offline on CPU as a single pure-Rust binary or Debian slim container. There are no C/FFI dependencies, no GPU requirements, and no external CAD engine. Native DWG/DXF uses [`acadrust`](https://github.com/hakanaktt/acadrust) (`0.4.0`), rasterization uses [`tiny-skia`](https://github.com/RazrFalcon/tiny-skia), SVG rendering uses `resvg` (`0.45.1`), 3MF uses `zip` and `quick-xml`, and STEP, KiCad, Gerber, Excellon, STL, OBJ, and G-code parsers are implemented directly in Rust.
+Rendering, indexing and CadQuery script generation run offline in Rust. Only
+extrusion requires Python with CadQuery. Native DWG/DXF uses [`acadrust`](https://github.com/hakanaktt/acadrust) (`0.4.0`), rasterization uses [`tiny-skia`](https://github.com/RazrFalcon/tiny-skia), SVG rendering uses `resvg` (`0.45.1`), 3MF uses `zip` and `quick-xml`, and STEP, KiCad, Gerber, Excellon, STL, OBJ, and G-code parsers are implemented directly in Rust.
 
 ## Build and install
 
@@ -45,6 +49,53 @@ cargo build --release
 ```
 
 Run `./target/release/aileron-cad --help` to verify.
+
+## Build a CadQuery model
+
+Export just the profile with the Rust binary, without Python or a font.
+
+```sh
+aileron-cad plate.dwg --cadquery --layer Outline --layer Bores --out sketch
+```
+
+`sketch/cadquery/f00.py` contains editable CadQuery edges in millimetres.
+The script embeds the coordinates and radii, so it works without the drawing.
+Import it to get `result`, a CadQuery workplane, or call `build(8)` to extrude
+the same profile by 8 mm. To change the solid on disk, edit `HEIGHT_MM`
+and run the script with Python.
+
+To produce the script and both 3D files in one command, install
+[CadQuery](https://cadquery.readthedocs.io/en/latest/importexport.html)
+in a virtual environment. The example uses Python 3.12 and CadQuery 2.6.1.
+
+```sh
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install cadquery==2.6.1
+aileron-cad plate.dxf --cadquery --layer Outline --layer Bores --extrude 5 --out part
+```
+
+The command writes `part/cadquery/f00.py`, `f00.step` and `f00.stl`. It runs
+`python3` (`python` on Windows) from PATH in isolated mode. The slim Docker
+image can generate the script. Run extrusion in an environment with CadQuery.
+
+- Use the layer names from your drawing. Repeat `--layer` to combine layers
+  into one profile, including holes. Omit it to use all model-space layers.
+  Selection ignores case. Each requested layer must contribute edges.
+- Supported curves are lines, circles, arcs, lightweight polylines and
+  planar Polyline2D entities with straight or bulged segments. The exporter
+  reads centre lines in one XY plane, ignores annotations and excludes paper
+  space. Explode block references and convert splines or legacy DXF polylines
+  to supported entities before export. Unsupported geometry on a selected
+  layer stops that file.
+- Lengths use [drawing units](https://help.autodesk.com/view/ARCHDESK/2027/ENU/?guid=GUID-A58A87BB-482B-4042-A00A-EEF55A2B4FD8)
+  (`$INSUNITS` codes 1 through 14). Unitless drawings use 1 mm per unit with
+  a warning. Extrusion uses a positive height in mm along +Z. Endpoints
+  join within 0.001 mm. Open wires can be edited but cannot be extruded.
+- Directory input selects DWG and DXF files recursively. Each file gets a
+  numbered stem. Use a fresh output directory to keep previous edits.
+  The command continues after a failed file and returns a nonzero exit code.
+  If extrusion fails, the script remains available for editing.
 
 ## Usage
 
@@ -68,6 +119,9 @@ aileron-cad --apify [args...]
 | Flag | Default | Effect |
 |------|---------|--------|
 | `--out DIR` | `out` | Output root (`img/`, `json/`, `labels/`, `tiles/`, `report.html`). |
+| `--cadquery` | off | Write a DWG/DXF model script in `cadquery/` and skip rendering and indexing. |
+| `--layer NAME` | all | Select a profile layer in CadQuery mode. Repeat to combine layers. |
+| `--extrude MM` | off | Build STEP and STL alongside the CadQuery script. |
 | `--font TTF` | `AILERON_CAD_FONT`, then `DWG2PNG_FONT`, then `/System/Library/Fonts/Supplemental/Arial.ttf` | TrueType font used for CAD text and engineering view annotations. |
 | `--size PX` | `3000` | Long-edge pixels per page PNG, clamped to `512..12000`. |
 | `--tiles` | off | Emit `1500` px tile crops under `tiles/fNN-pMM/` with `tiles.json`. |
@@ -161,6 +215,7 @@ The repository includes an agent skill under [`skill/`](skill/) (`skill/SKILL.md
 ```
 format_of (content-first detection)
   -> DWG/DXF: parse (acadrust) -> tessellate/pages -> render (tiny-skia) + metadata
+  -> DWG/DXF with --cadquery: parse (acadrust) -> model edges -> Python script -> optional STEP + STL
   -> SVG:     resvg/usvg -> render + metadata
   -> STEP:    step.rs (ISO-10303-21 B-Rep + assembly) -> geom3d -> write_raster_page + Geometry3dMeta
   -> PCB:     pcb.rs (KiCad PCB/Sch, Gerber, Excellon) -> tiny-skia/SVG -> write_raster_page + PcbMeta
@@ -172,6 +227,7 @@ report.rs writes report.html.
 |--------|----------------|
 | `lib.rs` | Format enum (`CadFormat`), content-first `detect_format`, crash-isolated dispatch (`catch_unwind`), `write_raster_page`, `index_to_json` |
 | `cli.rs` | Argument parsing, directory recursion, companion dispatch, batch orchestration |
+| `cli/cadquery.rs`, `cli/cadquery_model.py` | Select model-space curves, generate the script and optionally run CadQuery. |
 | `plugin.rs` | Companion binary resolution and process handoff (`--mcp`, `--apify`) |
 | `model.rs` | Pure 2D domain types (`P`, `Aff`, `Rgb`, `Prim`, `Bounds`, `Page`, `Overlay`) |
 | `color.rs` | AutoCAD ACI / ByLayer / ByBlock to RGB mapping |

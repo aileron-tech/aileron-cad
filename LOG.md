@@ -253,3 +253,14 @@ produced valid STEP solids and watertight, manifold STL meshes. On DW660
 the eight hidden lines no longer open the profile. The 34 visible edges
 produced 12853.037 cubic mm. The office A-WALL layer built separately.
 The 21 CadQuery tests and 15 related regression tests passed.
+
+## 2026-12-29 - Package Aileron CAD v0.2.0 for four platforms
+
+The release job previously built only the legacy command. It now builds
+aileron-cad from Cargo.lock, includes the skill and license, and checks
+the extracted command against a DXF before publishing. The Intel macOS job
+uses macos-15-intel. A single job publishes all four archives and SHA256SUMS.
+
+Local checks passed for 99 workspace tests, Clippy, Python typing and
+formatting, actionlint and the native Intel macOS archive. The repeat run
+matched the 18 sketch measurements, 4976 hidden edges and six solid exports.

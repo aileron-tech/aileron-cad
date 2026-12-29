@@ -40,6 +40,12 @@ extrusion requires Python with CadQuery. Native DWG/DXF uses [`acadrust`](https:
 
 ## Build and install
 
+Download the [latest release](https://github.com/aileron-tech/aileron-cad/releases/latest)
+for macOS (Apple Silicon or Intel), Linux x86_64 or Windows x86_64.
+Check the archive against `SHA256SUMS`, extract it and place `aileron-cad`
+(`aileron-cad.exe` on Windows) on PATH. The archive includes the agent
+skill under `skill/`. See [CadQuery setup](#build-a-cadquery-model) for extrusion.
+
 Build both binaries (`aileron-cad` and the `dwg2png` alias) from source with Rust stable:
 
 ```sh

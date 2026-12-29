@@ -61,7 +61,7 @@ dependencies = [
 
 [[package]]
 name = "aileron-cad"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ab_glyph",
  "acadrust",

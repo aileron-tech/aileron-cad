@@ -3,7 +3,7 @@ members = ["probe"]
 
 [package]
 name = "aileron-cad"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Aileron CAD: multi-format CAD, STEP, PCB/Gerber/Excellon, and 3D-print ingestion into PNG previews, vector SVG, native text layers, and structured metadata"
 license = "AGPL-3.0-only"

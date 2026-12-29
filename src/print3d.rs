@@ -19,6 +19,7 @@ use quick_xml::Reader;
 use tiny_skia::{Color, Pixmap};
 use zip::ZipArchive;
 
+use crate::format::CadFormat;
 use crate::geom3d::{
     draw_label, draw_line_2d, draw_rect_fill, draw_rect_stroke, layout_title_and_dimensions,
     rasterize_polylines_3d, render_quad_view_page, render_single_view_page, BBox3, Projection,
@@ -27,8 +28,8 @@ use crate::geom3d::{
 use crate::metadata::{
     AssemblyNodeMeta, Attr, Geometry3dMeta, IndexDoc, LayoutMeta, Print3dMeta,
 };
+use crate::output::{write_raster_page, OutDirs, PageImage};
 use crate::render::{RenderOpts, RenderedLabel};
-use crate::{CadFormat, OutDirs, PageImage};
 
 const MAX_TEXT_SAMPLES: usize = 60;
 const MAX_SVG_SEGMENTS: usize = 40_000;
@@ -2312,7 +2313,7 @@ fn render_gcode_pages(
         s
     });
 
-    let page0 = crate::write_raster_page(
+    let page0 = write_raster_page(
         dirs,
         &format!("{stem}-p00"),
         "G-code Isometric Toolpath",
@@ -2413,7 +2414,7 @@ fn render_gcode_pages(
         s
     });
 
-    let page1 = crate::write_raster_page(
+    let page1 = write_raster_page(
         dirs,
         &format!("{stem}-p01"),
         "G-code Top & Side Views",

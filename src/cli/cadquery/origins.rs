@@ -1,5 +1,5 @@
 //! Recover BLOCK origins and R2013+ fit data lost by acadrust 0.4.
-use crate::CadFormat;
+use crate::format::CadFormat;
 use acadrust::entities::{EntityType, LwVertex};
 use acadrust::io::dwg::dwg_stream_readers::{
     handle_reader,

@@ -15,9 +15,9 @@ use tiny_skia::{
 
 use crate::metadata::BBox3Meta;
 use crate::model::{Aff, P};
+use crate::output::{write_raster_page, OutDirs, PageImage};
 use crate::render::{RenderOpts, RenderedLabel};
 use crate::text::text_contours;
-use crate::{OutDirs, PageImage};
 
 /// 3D vector / point in double precision (typically millimetres).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -1200,7 +1200,7 @@ pub fn render_single_view_page(
     let primary = labels[0].clone();
 
     let svg = opts.export_svg.then(|| export_mesh_svg(mesh, &proj, w, h, style));
-    let page = crate::write_raster_page(
+    let page = write_raster_page(
         dirs,
         stem,
         page_name,
@@ -1322,7 +1322,7 @@ pub fn render_quad_view_page(
         s.push_str("</svg>");
     }
 
-    let page = crate::write_raster_page(
+    let page = write_raster_page(
         dirs,
         stem,
         page_name,

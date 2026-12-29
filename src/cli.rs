@@ -5,10 +5,12 @@ mod cadquery;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::input::collect_drawings;
+use crate::output::{Comparison, FileReport, OutDirs};
+use crate::pipeline::{process_file, process_file_with_svg};
 use crate::plugin;
 use crate::render::RenderOpts;
 use crate::report::write_report;
-use crate::{process_file, process_file_with_svg, CadFormat, Comparison, FileReport, OutDirs};
 
 const DEFAULT_FONT: &str = "/System/Library/Fonts/Supplemental/Arial.ttf";
 
@@ -97,24 +99,6 @@ fn parse_args() -> Result<Args, String> {
         svg,
         cadquery,
     })
-}
-
-fn collect_drawings(p: &Path, out: &mut Vec<PathBuf>) {
-    if p.is_dir() {
-        if let Ok(rd) = std::fs::read_dir(p) {
-            let mut entries: Vec<_> = rd.flatten().map(|e| e.path()).collect();
-            entries.sort();
-            for e in entries {
-                collect_drawings(&e, out);
-            }
-        }
-    } else if p
-        .extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(CadFormat::is_supported_extension)
-    {
-        out.push(p.to_path_buf());
-    }
 }
 
 /// Normalize a filename stem by trimming a leading numeric/punct prefix.

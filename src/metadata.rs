@@ -6,8 +6,8 @@ use acadrust::document::CadDocument;
 use acadrust::entities::EntityType;
 use serde::{Deserialize, Serialize};
 
+use crate::format::CadFormat;
 use crate::text::{decode_text_codes, strip_mtext};
-use crate::CadFormat;
 
 const MAX_TEXT_SAMPLES: usize = 60;
 const MAX_ATTRS: usize = 60;

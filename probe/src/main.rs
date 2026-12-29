@@ -1,41 +1,8 @@
-use std::collections::BTreeMap;
+mod entities;
 
 use acadrust::entities::EntityType;
 use acadrust::io::dwg::{DwgReadOptions, DwgReader};
 use acadrust::objects::ObjectType;
-
-fn kind(e: &EntityType) -> &'static str {
-    match e {
-        EntityType::Point(_) => "Point",
-        EntityType::Line(_) => "Line",
-        EntityType::Circle(_) => "Circle",
-        EntityType::Arc(_) => "Arc",
-        EntityType::Ellipse(_) => "Ellipse",
-        EntityType::Polyline(_) => "Polyline",
-        EntityType::Polyline2D(_) => "Polyline2D",
-        EntityType::Polyline3D(_) => "Polyline3D",
-        EntityType::LwPolyline(_) => "LwPolyline",
-        EntityType::Text(_) => "Text",
-        EntityType::MText(_) => "MText",
-        EntityType::Spline(_) => "Spline",
-        EntityType::Dimension(_) => "Dimension",
-        EntityType::Hatch(_) => "Hatch",
-        EntityType::Solid(_) => "Solid",
-        EntityType::Insert(_) => "Insert",
-        EntityType::Viewport(_) => "Viewport",
-        EntityType::AttributeDefinition(_) => "AttributeDefinition",
-        EntityType::AttributeEntity(_) => "AttributeEntity",
-        EntityType::Leader(_) => "Leader",
-        EntityType::MultiLeader(_) => "MultiLeader",
-        EntityType::MLine(_) => "MLine",
-        EntityType::RasterImage(_) => "RasterImage",
-        EntityType::Solid3D(_) => "Solid3D",
-        EntityType::Face3D(_) => "Face3D",
-        EntityType::Wipeout(_) => "Wipeout",
-        EntityType::Unknown(_) => "Unknown",
-        _ => "Other",
-    }
-}
 
 fn main() {
     let path = std::env::args().nth(1).expect("usage: probe <file.dwg>");
@@ -56,10 +23,7 @@ fn main() {
     };
     let dt = t0.elapsed();
 
-    let mut hist: BTreeMap<&'static str, usize> = BTreeMap::new();
-    for e in doc.entities() {
-        *hist.entry(kind(e)).or_default() += 1;
-    }
+    let hist = entities::histogram(doc.entities());
 
     println!("file        : {path}");
     println!("parsed in   : {:?}", dt);
@@ -103,7 +67,15 @@ fn main() {
         if let EntityType::Viewport(v) = e {
             println!(
                 "  id={} ctr=({:.1},{:.1}) wxh={:.1}x{:.1} view_ctr=({:.1},{:.1}) view_h={:.3} twist={:.4}",
-                v.id, v.center.x, v.center.y, v.width, v.height, v.view_center.x, v.view_center.y, v.view_height, v.twist_angle
+                v.id,
+                v.center.x,
+                v.center.y,
+                v.width,
+                v.height,
+                v.view_center.x,
+                v.view_center.y,
+                v.view_height,
+                v.twist_angle
             );
         }
     }
@@ -120,5 +92,23 @@ fn main() {
                 l.paper_height
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use acadrust::entities::{Circle, Line};
+
+    /* REQ-PROBE-001: count every entity and emit stable alphabetical groups. */
+    #[test]
+    fn counts_repeated_entities_in_name_order() {
+        let line = EntityType::Line(Line::from_coords(0., 0., 0., 1., 0., 0.));
+        let circle = EntityType::Circle(Circle::from_coords(0., 0., 0., 1.));
+        let counts = entities::histogram([&line, &circle, &line]);
+        assert_eq!(
+            counts.into_iter().collect::<Vec<_>>(),
+            [("Circle", 1), ("Line", 2)]
+        );
     }
 }

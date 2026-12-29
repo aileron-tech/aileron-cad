@@ -17,11 +17,12 @@ use tiny_skia::{
     Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform,
 };
 
+use crate::format::CadFormat;
 use crate::metadata::{BomEntryMeta, DrillToolMeta, IndexDoc, LayoutMeta, PcbFootprintMeta, PcbMeta};
 use crate::model::{Aff, P};
+use crate::output::{write_raster_page, OutDirs, PageImage};
 use crate::render::{RenderOpts, RenderedLabel};
 use crate::text::text_contours;
-use crate::{CadFormat, OutDirs, PageImage};
 
 const MAX_TEXT_SAMPLES: usize = 60;
 
@@ -2056,7 +2057,7 @@ fn render_kicad_pcb(
         }
 
         let (pixmap, labels, svg, prim_count) = canvas.finish();
-        let page = crate::write_raster_page(
+        let page = write_raster_page(
             dirs,
             &format!("{stem}-p{page_idx:02}"),
             page_name,
@@ -2827,7 +2828,7 @@ fn render_kicad_sch(
     }
 
     let (pixmap, labels, svg, prim_count) = canvas.finish();
-    let page = crate::write_raster_page(
+    let page = write_raster_page(
         dirs,
         &format!("{stem}-p00"),
         "Schematic",
@@ -3677,7 +3678,7 @@ fn render_gerber(
 
     let (pixmap, labels, svg, prim_count) = canvas.finish();
     let page_name = format!("Gerber {}", g.layer_name);
-    let page = crate::write_raster_page(
+    let page = write_raster_page(
         dirs,
         &format!("{stem}-p00"),
         &page_name,
@@ -4156,7 +4157,7 @@ fn render_drill(
     );
 
     let (pixmap, labels, svg, prim_count) = canvas.finish();
-    let page = crate::write_raster_page(
+    let page = write_raster_page(
         dirs,
         &format!("{stem}-p00"),
         "Drill Map",

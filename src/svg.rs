@@ -9,32 +9,6 @@ use tiny_skia::{Color, Pixmap, Transform};
 use crate::metadata::{IndexDoc, LayoutMeta};
 use crate::render::{finish_raster, Raster, RenderOpts, RenderedLabel};
 
-pub(crate) fn has_svg_root(mut text: &str) -> bool {
-    loop {
-        text = text.trim_start();
-        let terminator = if text.starts_with("<!--") {
-            "-->"
-        } else if text.starts_with("<?") {
-            "?>"
-        } else if text.starts_with("<!DOCTYPE svg") {
-            ">"
-        } else {
-            break;
-        };
-        let Some((_, rest)) = text.split_once(terminator) else {
-            return false;
-        };
-        text = rest;
-    }
-    let Some(tag) = text.strip_prefix('<') else {
-        return false;
-    };
-    let Some(end) = tag.find(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>')) else {
-        return false;
-    };
-    tag[..end].rsplit(':').next() == Some("svg")
-}
-
 pub(crate) fn read(path: &Path, font: Option<&FontVec>) -> Result<usvg::Tree, String> {
     let source = std::fs::read_to_string(path).map_err(|e| format!("read SVG: {e}"))?;
     let mut options = usvg::Options {

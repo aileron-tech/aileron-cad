@@ -11,14 +11,15 @@ use std::time::Instant;
 use ab_glyph::FontVec;
 use tiny_skia::{Color, Pixmap};
 
+use crate::format::CadFormat;
 use crate::geom3d::{
     append_mesh_svg, draw_label, draw_line_2d, draw_rect_fill, draw_rect_stroke,
     layout_title_and_dimensions, rasterize_mesh_into, rasterize_polylines_3d, BBox3, Projection,
     ShadeStyle, TriMesh, Vec3, ViewKind,
 };
 use crate::metadata::{AssemblyNodeMeta, Attr, Geometry3dMeta, IndexDoc};
+use crate::output::{write_raster_page, OutDirs, PageImage};
 use crate::render::RenderOpts;
-use crate::{CadFormat, OutDirs, PageImage};
 
 const MAX_PARSE_DEPTH: usize = 64;
 const MAX_ASSEMBLY_DEPTH: usize = 32;
@@ -3703,7 +3704,7 @@ fn render_quad_sheet(
     }
 
     let prim_count = model.merged_mesh.triangle_count() + model.all_edges.len();
-    crate::write_raster_page(
+    write_raster_page(
         dirs,
         stem,
         "Engineering 4-View",
@@ -3899,7 +3900,7 @@ fn render_isometric_sheet(
     ));
 
     let prim_count = model.merged_mesh.triangle_count() + model.all_edges.len();
-    crate::write_raster_page(
+    write_raster_page(
         dirs,
         stem,
         "Isometric Assembly",

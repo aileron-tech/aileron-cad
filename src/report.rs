@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use crate::FileReport;
+use crate::output::{FileReport, PageImage};
 
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -355,7 +355,7 @@ pub fn write_report(reports: &[FileReport], out_html: &Path) -> std::io::Result<
 const SVG_LABEL_CAP: usize = 4000;
 
 /// Inline SVG overlay: one crisp `<text>` per label in image pixel space.
-fn svg_text_layer(h: &mut String, p: &crate::PageImage) {
+fn svg_text_layer(h: &mut String, p: &PageImage) {
     if p.labels.is_empty() {
         return;
     }

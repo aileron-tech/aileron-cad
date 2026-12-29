@@ -9,7 +9,9 @@ use acadrust::entities::{EntityType, PolylineFlags};
 use acadrust::types::Vector3;
 use acadrust::CadDocument;
 
-use crate::{format_of, read_document, CadFormat};
+use crate::format::CadFormat;
+use crate::input::{collect_drawings, format_of, read_document};
+
 mod blocks;
 mod origins;
 mod solid;
@@ -451,7 +453,7 @@ pub(super) fn run(inputs: &[PathBuf], out: &Path, options: &Options) -> Result<(
     for input in inputs {
         if input.is_dir() {
             let mut candidates = Vec::new();
-            super::collect_drawings(input, &mut candidates);
+            collect_drawings(input, &mut candidates);
             files.extend(
                 candidates
                     .into_iter()

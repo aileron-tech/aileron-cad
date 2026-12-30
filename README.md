@@ -298,4 +298,8 @@ Measured in-container on 11 real DWG 2018 (AC1032) files (0.4-46 MB; full number
 
 ## License
 
-Licensed under **GNU AGPL-3.0-only**. See [LICENSE](LICENSE).
+Aileron CAD is dual-licensed by Aileron Technologies SAS (Aix-en-Provence, France):
+
+- **Open Source (`AGPL-3.0-only`)**: Licensed under the GNU Affero General Public License v3.0 only. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+- **Commercial License**: Required for proprietary embedding, closed-source distribution, or modified network deployments without AGPL-3.0 Section 13 source disclosure. See [COMMERCIAL_LICENSE.md](COMMERCIAL_LICENSE.md).
+- **Contributions**: External contributions require accepting the Contributor License Agreement in [CLA.md](CLA.md).

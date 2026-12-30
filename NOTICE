@@ -1,0 +1,45 @@
+Aileron CAD (`aileron-cad` / `dwg2png`)
+Copyright (c) 2026 Aileron Technologies SAS
+
+This product includes software developed by Aileron Technologies SAS
+(https://aileron-tech.com, Aix-en-Provence, France).
+
+Licensing:
+- Open-source core: GNU Affero General Public License v3.0 only
+  (SPDX-License-Identifier: AGPL-3.0-only). See LICENSE.
+- Commercial dual-license: available separately from Aileron Technologies SAS
+  (LicenseRef-Aileron-Commercial). See COMMERCIAL_LICENSE.md.
+
+Contributions:
+All external contributions require acceptance of the Contributor License
+Agreement in CLA.md so Aileron Technologies SAS retains full dual-licensing
+rights.
+
+Third-Party Rust Crates and MPL-2.0 Section 3.3 Source Notice:
+Executable builds of Aileron CAD link the following unmodified third-party
+Rust crates under their respective upstream licenses:
+
+1. acadrust 0.4.0 — Mozilla Public License 2.0 (MPL-2.0)
+   Source code: https://crates.io/crates/acadrust/0.4.0
+   Upstream repository: https://github.com/hakanaktt/acadrust
+   License text: https://mozilla.org/MPL/2.0/
+
+2. resvg 0.45.1 (and usvg/svgtypes workspace crates) — Mozilla Public License 2.0 (MPL-2.0)
+   Source code: https://crates.io/crates/resvg/0.45.1
+   Upstream repository: https://github.com/linebender/resvg
+   License text: https://mozilla.org/MPL/2.0/
+
+3. tiny-skia 0.11 — BSD-3-Clause License
+   Upstream repository: https://github.com/linebender/tiny-skia
+
+4. ab_glyph 0.2 — Apache License 2.0
+   Upstream repository: https://github.com/alexheretic/ab-glyph
+
+5. serde 1 and serde_json 1 — MIT OR Apache-2.0
+   Upstream repository: https://github.com/serde-rs/serde
+
+6. zip 2 — MIT License
+   Upstream repository: https://github.com/zip-rs/zip2
+
+7. quick-xml 0.37 — MIT License
+   Upstream repository: https://github.com/tafia/quick-xml

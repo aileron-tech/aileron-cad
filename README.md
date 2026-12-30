@@ -38,15 +38,21 @@ Format detection inspects the leading file bytes first and falls back to the fil
 Rendering, indexing and CadQuery script generation run offline in Rust. Only
 extrusion requires Python with CadQuery. Native DWG/DXF uses [`acadrust`](https://github.com/hakanaktt/acadrust) (`0.4.0`), rasterization uses [`tiny-skia`](https://github.com/RazrFalcon/tiny-skia), SVG rendering uses `resvg` (`0.45.1`), 3MF uses `zip` and `quick-xml`, and STEP, KiCad, Gerber, Excellon, STL, OBJ, and G-code parsers are implemented directly in Rust.
 
-## Build and install
+## Install
 
-Download the [latest release](https://github.com/aileron-tech/aileron-cad/releases/latest)
-for macOS (Apple Silicon or Intel), Linux x86_64 or Windows x86_64.
+Install via Bun (downloads and SHA-256-verifies the prebuilt native binary from [GitHub Releases](https://github.com/aileron-tech/aileron-cad/releases/latest)):
+
+```sh
+bun add -g github:aileron-tech/aileron-cad
+```
+
+Or download the [latest release](https://github.com/aileron-tech/aileron-cad/releases/latest)
+directly for macOS (Apple Silicon or Intel), Linux x86_64 or Windows x86_64.
 Check the archive against `SHA256SUMS`, extract it and place `aileron-cad`
 (`aileron-cad.exe` on Windows) on PATH. The archive includes the agent
 skill under `skill/`. See [CadQuery setup](#build-a-cadquery-model) for extrusion.
 
-Build both binaries (`aileron-cad` and the `dwg2png` alias) from source with Rust stable:
+To build from source instead (requires Rust stable):
 
 ```sh
 cargo build --release

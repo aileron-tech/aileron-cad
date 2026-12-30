@@ -1,0 +1,27 @@
+{
+  "name": "aileron-cad",
+  "version": "0.2.1",
+  "description": "Local-first Rust CAD, STEP, KiCad PCB, Gerber, Excellon, and 3D-print ingestion engine (fetches verified prebuilt binary from GitHub Releases)",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/aileron-tech/aileron-cad.git"
+  },
+  "homepage": "https://aileron-tech.com/open-source/aileron-cad",
+  "bin": {
+    "aileron-cad": "./bin/aileron-cad.mjs",
+    "dwg2png": "./bin/aileron-cad.mjs"
+  },
+  "files": [
+    "bin/",
+    "skill/",
+    "LICENSE",
+    "NOTICE",
+    "COMMERCIAL_LICENSE.md",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  }
+}
